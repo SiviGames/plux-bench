@@ -10,11 +10,18 @@ use std::time::Duration;
 pub enum Command {
     /// Open the window (also without any arguments) with these programs
     /// already selected.
-    Window(Vec<String>),
+    Window(WindowArgs),
     Record(RecordArgs),
     List,
     Help,
     Version,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct WindowArgs {
+    /// Names to select, one for each program.
+    pub programs: Vec<String>,
+    pub out_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -40,7 +47,8 @@ pub fn help(lang: Lang) -> &'static str {
 
 Usage:
   plux-bench                              open the window
-  plux-bench window <program>...          open it with these programs selected
+  plux-bench window [--out <folder>] <program>...
+                                          open it with these programs selected
   plux-bench record <program>... [options]
                                           record until Ctrl+C, then write the report
   plux-bench list                         show the names of running programs
@@ -69,7 +77,8 @@ Run as administrator to also get the network of every program.
 
 Використання:
   plux-bench                              відкрити вікно
-  plux-bench window <програма>...         відкрити з уже вибраними програмами
+  plux-bench window [--out <тека>] <програма>...
+                                          відкрити з уже вибраними програмами
   plux-bench record <програма>... [параметри]
                                           записувати до Ctrl+C, потім зробити звіт
   plux-bench list                         показати назви запущених програм
@@ -131,7 +140,7 @@ fn parse_command(args: &[&str], names: &[&str], l: Lang) -> Result<Command, Stri
         return Ok(Command::Help);
     }
     match args {
-        [] => Ok(Command::Window(Vec::new())),
+        [] => Ok(Command::Window(WindowArgs::default())),
         ["help"] => Ok(Command::Help),
         ["-V" | "--version" | "version"] => Ok(Command::Version),
         ["list"] => Ok(Command::List),
@@ -149,7 +158,11 @@ fn parse_command(args: &[&str], names: &[&str], l: Lang) -> Result<Command, Stri
 }
 
 /// The window separates programs with commas, so it takes one name for each.
-fn parse_window(args: &[&str], more: &[&str], l: Lang) -> Result<Vec<String>, String> {
+fn parse_window(args: &[&str], more: &[&str], l: Lang) -> Result<WindowArgs, String> {
+    let (out_dir, args) = match args {
+        ["-o" | "--out", dir, rest @ ..] => (Some(PathBuf::from(dir)), rest),
+        _ => (None, args),
+    };
     if let Some(option) = args.iter().find(|a| a.starts_with('-')) {
         return Err(unknown_option(option, l));
     }
@@ -173,7 +186,10 @@ fn parse_window(args: &[&str], more: &[&str], l: Lang) -> Result<Vec<String>, St
     if names.len() > MAX_APPS {
         return Err(too_many(l));
     }
-    Ok(names)
+    Ok(WindowArgs {
+        programs: names,
+        out_dir,
+    })
 }
 
 fn unknown_option(name: &str, l: Lang) -> String {
@@ -236,9 +252,7 @@ fn parse_record(args: &[&str], names: &[&str], l: Lang) -> Result<RecordArgs, St
     }
     for arg in programs.into_iter().chain(names.iter().copied()) {
         let spec = AppSpec::parse(arg).ok_or_else(|| bad_name(arg, l))?;
-        if !out.apps.contains(&spec) {
-            out.apps.push(spec);
-        }
+        spec.add_to(&mut out.apps);
     }
     if out.apps.is_empty() {
         return Err(l
@@ -287,7 +301,10 @@ mod tests {
 
     #[test]
     fn plain_commands() {
-        assert_eq!(run("").unwrap().command, Command::Window(vec![]));
+        assert_eq!(
+            run("").unwrap().command,
+            Command::Window(WindowArgs::default())
+        );
         assert_eq!(run("list").unwrap().command, Command::List);
         assert_eq!(run("--version").unwrap().command, Command::Version);
         assert_eq!(run("record --help").unwrap().command, Command::Help);
@@ -300,7 +317,7 @@ mod tests {
     #[test]
     fn window_with_selected_programs() {
         let window = |line: &str| match run(line).unwrap().command {
-            Command::Window(names) => names,
+            Command::Window(w) => w.programs,
             other => panic!("{other:?}"),
         };
         assert!(window("window").is_empty());
@@ -311,9 +328,13 @@ mod tests {
         // The label makes no second program out of the same name.
         assert_eq!(window("window a a Chat=a A.exe b"), ["a", "b"]);
         assert_eq!(
-            window("window a -- -x --lang --help /?"),
-            ["a", "-x", "--lang", "--help", "/?"]
+            window("window a -- -x --lang --help"),
+            ["a", "-x", "--lang", "--help"]
         );
+        match run(r"window --out D:\x -- a").unwrap().command {
+            Command::Window(w) => assert_eq!(w.out_dir, Some(r"D:\x".into())),
+            other => panic!("{other:?}"),
+        }
         for bad in [
             "window --no-open",
             "window -- *",

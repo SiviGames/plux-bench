@@ -63,6 +63,7 @@ pub fn data_json(rec: &Recording, lang: Lang) -> String {
     c.bool("elevated", rec.caps.elevated)
         .bool("gpu", rec.caps.gpu)
         .bool("app_network", rec.caps.app_network)
+        .bool("network_gaps", rec.caps.network_gaps)
         .str(
             "cpu",
             match rec.caps.cpu {
@@ -195,6 +196,7 @@ mod tests {
                 cpu: CpuSource::Cycles,
                 disk: DiskSource::AllIo,
                 app_network: false,
+                network_gaps: false,
                 gpu: true,
             },
             apps: vec![AppRecord {

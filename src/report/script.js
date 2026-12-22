@@ -24,6 +24,7 @@ const TEXT = {
     demoText: 'The numbers below are made up and do not describe any real program.',
     limited: caps.elevated ? 'Some counters were not available.' : 'Recorded without administrator rights.',
     limitedNet: 'Network use per program was not measured.',
+    gaps: 'The network has gaps.', gapsText: 'Windows dropped a part of the network events. The samples concerned have no network per program, so its averages do not cover the whole time.',
     limitedDisk: 'Disk numbers per program include every read and write call, not only real disk traffic.',
     controls: 'What to show', stretch: 'Time stretch', shown: 'Programs shown', view: 'Chart layout',
     whole: 'Whole recording', beforeFirst: 'Before the first mark', mark: 'Mark',
@@ -69,7 +70,7 @@ const TEXT = {
         : 'Processor time comes from the kernel and user time counters. Windows updates them in steps of about 16 ms, so loads close to zero are rough.',
       'Memory: private working set, the “Memory” column of Task Manager. Commit: memory reserved in RAM and the page file together. For the whole system, memory is all RAM in use.',
       caps.gpu
-        ? 'Graphics card: the load of the busiest engine (3D, video encoding and so on), as in Task Manager, not the sum of all engines.'
+        ? 'Graphics card: the load of the busiest engine (3D, video encoding and so on), as in Task Manager, not the sum of all engines. Video memory: the Windows counter per program counts memory shared by several processes of a program more than once, and it may keep growing without a real leak each time a program releases its video memory and takes it again. The whole-system line does not have this problem.'
         : 'Graphics card: Windows gave no GPU counters, so GPU load and video memory were not measured.',
       ALL_IO
         ? 'Reads and writes per program: every read and write call, including the file cache, pipes and devices. They are not comparable to the Disk column of Task Manager. This version of Windows does not count the real disk traffic of single programs. The whole-system row is real disk traffic.'
@@ -106,6 +107,7 @@ const TEXT = {
     demoText: 'Числа нижче вигадані й не описують жодну справжню програму.',
     limited: caps.elevated ? 'Частина лічильників була недоступна.' : 'Записано без прав адміністратора.',
     limitedNet: 'Мережу окремих програм не виміряно.',
+    gaps: 'У мережі є пропуски.', gapsText: 'Windows загубила частину подій мережі. У цих вимірах немає мережі окремих програм, тож середні значення охоплюють не весь час.',
     limitedDisk: 'Числа диска для програм містять усі операції читання й запису, а не лише справжній обмін з диском.',
     controls: 'Що показувати', stretch: 'Відрізок часу', shown: 'Показані програми', view: 'Вигляд графіків',
     whole: 'Увесь запис', beforeFirst: 'До першої мітки', mark: 'Мітка',
@@ -151,7 +153,7 @@ const TEXT = {
         : 'Час процесора взято з лічильників часу ядра й користувача. Windows оновлює їх кроками приблизно по 16 мс, тому значення біля нуля неточні.',
       'Пам’ять: приватний робочий набір, стовпець «Пам’ять» у Диспетчері завдань. Commit (виділена): пам’ять, зарезервована в ОЗП і файлі підкачки разом. Для всієї системи пам’ять — це вся зайнята ОЗП.',
       caps.gpu
-        ? 'Відеокарта: навантаження найбільш зайнятого блока (3D, кодування відео тощо), як у Диспетчері завдань, а не сума всіх блоків.'
+        ? 'Відеокарта: навантаження найбільш зайнятого блока (3D, кодування відео тощо), як у Диспетчері завдань, а не сума всіх блоків. Відеопам’ять: лічильник Windows для програм рахує пам’ять, спільну для кількох процесів програми, кілька разів і може зростати без справжнього витоку, щоразу коли програма звільняє відеопам’ять і бере її знову. Лінія всієї системи цієї вади не має.'
         : 'Відеокарта: Windows не надала лічильників, тому навантаження відеокарти й відеопам’ять не виміряно.',
       ALL_IO
         ? 'Читання й запис програм: усі операції, зокрема з кешем файлів, каналами та пристроями. Їх не можна порівнювати зі стовпцем «Диск» у Диспетчері завдань. Ця версія Windows не рахує справжній обмін з диском для окремих програм. Рядок усієї системи — справжній обмін з диском.'
@@ -394,6 +396,7 @@ function header() {
       language),
     DATA.simulated && notice('warn demo', T.demo, T.demoText),
     limits.length > 0 && notice('info', T.limited, limits.join(' ')),
+    caps.network_gaps && notice('info', T.gaps, T.gapsText),
   ];
 }
 

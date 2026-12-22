@@ -65,6 +65,9 @@ pub struct Config {
     pub apps: Vec<AppSpec>,
     pub interval: Duration,
     pub out_dir: PathBuf,
+    /// Where the files go if `out_dir` fails at the end: a full disk, a
+    /// removed USB stick.
+    pub spare_dir: PathBuf,
     pub lang: Lang,
     pub started: LocalTime,
     /// Process id of plux-bench itself.
@@ -227,7 +230,8 @@ impl<S: Source> Session<S> {
                     // enough to be measured properly.
                     let last = next - interval;
                     let part = Instant::now().saturating_duration_since(last);
-                    if part * 2 >= interval || self.samples.is_empty() {
+                    let enough = (interval / 2).min(Duration::from_millis(500));
+                    if part >= enough || self.samples.is_empty() {
                         self.sample(&mut on_sample);
                     }
                     return;
@@ -300,16 +304,64 @@ impl<S: Source> Session<S> {
             marks,
             simulated: false,
         };
-        let html = self.csv_path.with_extension("html");
-        std::fs::write(&html, report::render(&recording, self.config.lang))
-            .map_err(|e| format!("{}: {e}", html.display()))?;
-        Ok(Output {
-            html,
-            csv: self.csv_path,
-            recording,
-            warnings: self.warnings,
-        })
+        let (lang, spare, mut warnings) = (self.config.lang, self.config.spare_dir, self.warnings);
+        let mut save = |path: &Path, text: &str| match write_whole(path, text) {
+            Ok(()) => Ok(path.to_path_buf()),
+            Err(e) => {
+                let e = format!("{}: {e}", path.display());
+                let other = spare.join(path.file_name().unwrap_or_default());
+                let saved =
+                    std::fs::create_dir_all(&spare).and_then(|()| write_whole(&other, text));
+                if saved.is_err() {
+                    return Err(e);
+                }
+                let instead = lang.pick("saved here instead", "тому збережено тут");
+                warnings.push(format!("{e}\n{instead}: {}", other.display()));
+                Ok(other)
+            }
+        };
+        let csv_is_whole = self.csv.is_some() && self.csv_path.exists();
+        drop(self.csv);
+        let csv = if csv_is_whole {
+            Ok(self.csv_path.clone())
+        } else {
+            save(&self.csv_path, &csv::whole(&recording))
+        };
+        let html = save(
+            &self.csv_path.with_extension("html"),
+            &report::render(&recording, lang),
+        );
+        match (html, csv) {
+            (Ok(html), csv) => {
+                let csv = csv.unwrap_or_else(|e| {
+                    warnings.push(e);
+                    self.csv_path
+                });
+                Ok(Output {
+                    html,
+                    csv,
+                    recording,
+                    warnings,
+                })
+            }
+            (Err(e), Ok(csv)) => Err(format!(
+                "{e}\n{}: {}",
+                lang.pick("The raw numbers are here", "Сирі цифри тут"),
+                csv.display()
+            )),
+            (Err(e), Err(_)) => Err(e),
+        }
     }
+}
+
+/// Writes the whole file or leaves nothing, never a half of it.
+fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    let part = path.with_extension("part");
+    let result = std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result
 }
 
 /// Creates `plux-bench_<stamp>.csv` without overwriting an existing file.
@@ -380,6 +432,7 @@ mod tests {
                 cpu: CpuSource::Time,
                 disk: DiskSource::AllIo,
                 app_network: false,
+                network_gaps: false,
                 gpu: false,
             }
         }
@@ -395,6 +448,7 @@ mod tests {
         Config {
             apps: vec![AppSpec::parse("app").unwrap()],
             interval: Duration::from_millis(40),
+            spare_dir: out_dir.with_extension("spare"),
             out_dir,
             lang: Lang::En,
             started: LocalTime::default(),
@@ -437,6 +491,45 @@ mod tests {
         let html = std::fs::read_to_string(&out.html).unwrap();
         assert!(html.contains("voice \\u003cb\\u003e"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Windows does not let anybody delete the folder of an open file.
+    #[cfg(unix)]
+    #[test]
+    fn a_lost_folder_does_not_lose_the_recording() {
+        let cfg = config("lost");
+        let (dir, spare) = (cfg.out_dir.clone(), cfg.spare_dir.clone());
+        let (tx, rx) = mpsc::channel();
+        let r = Recorder::start(
+            cfg,
+            || Ok(Fake::new()),
+            move |_| {
+                let _ = tx.send(());
+            },
+        )
+        .unwrap();
+        r.mark(0.01, "first");
+        rx.recv().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        rx.recv().unwrap();
+        let out = r.stop().unwrap();
+        assert!(out.html.starts_with(&spare) && out.csv.starts_with(&spare));
+        assert_eq!(out.warnings.len(), 2, "{:?}", out.warnings);
+        let csv = std::fs::read_to_string(&out.csv).unwrap();
+        let rows = csv.matches(",program,app,").count();
+        assert_eq!(rows, out.recording.samples.len());
+        assert!(csv.contains(",mark,first,"));
+        assert_eq!(std::fs::read_dir(&spare).unwrap().count(), 2);
+        std::fs::remove_dir_all(spare).unwrap();
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_half_file() {
+        let cfg = config("half");
+        std::fs::create_dir_all(cfg.out_dir.join("x.html/in")).unwrap();
+        assert!(write_whole(&cfg.out_dir.join("x.html"), "text").is_err());
+        assert_eq!(std::fs::read_dir(&cfg.out_dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(cfg.out_dir).unwrap();
     }
 
     #[test]

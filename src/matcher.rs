@@ -5,12 +5,16 @@
 //! 2. A process whose own name matches a pattern belongs to that program
 //!    (if several match, to the one with the longest pattern, so that
 //!    `code` next to `code - insiders` counts two different programs).
-//! 3. Any other process belongs to the same program as its parent.
+//! 3. Any other process belongs to the same program as its parent. Only the
+//!    Windows shell hands nothing down: it starts everything the user opens.
 //!
 //! So every process is counted at most once, and a helper started by a
 //! measured program (WebView, crash handler, updater) is counted with it.
 
 use std::collections::HashMap;
+
+/// The desktop, the taskbar and the Start menu.
+const SHELL: &str = "explorer";
 
 /// A program to measure: a display name and one or more name patterns.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,22 +25,44 @@ pub struct AppSpec {
 
 impl AppSpec {
     /// Parses `discord`, `Discord.exe`, `disc*` or `Label=pattern,pattern`.
+    /// Of a path only the file name is kept: that is all there is to match,
+    /// and paths with user names do not belong in a report.
     pub fn parse(s: &str) -> Option<AppSpec> {
         let (label, list) = match s.split_once('=') {
             Some((l, p)) => (Some(l.trim()), p),
             None => (None, s),
         };
+        let file_name = |s: &str| s.rsplit(['\\', '/']).next().unwrap_or(s).trim().to_string();
         let patterns: Vec<String> = list
             .split(',')
-            .map(normalize)
+            .map(|p| normalize(&file_name(p)))
             .filter(|p| p.chars().any(|c| c != '*'))
             .collect();
+        // No file can have such a name.
+        if patterns
+            .iter()
+            .any(|p| p.contains([':', '?', '"', '<', '>', '|']))
+        {
+            return None;
+        }
         let label = match label {
             Some(l) if !l.is_empty() => l.to_string(),
             Some(_) => return None,
-            None => list.split(',').next()?.trim().to_string(),
+            None => file_name(list.split(',').next()?),
         };
         (!patterns.is_empty()).then_some(AppSpec { label, patterns })
+    }
+
+    /// Adds the program to the list. One with the same patterns is there
+    /// already; one with the same label is the same program with more names.
+    pub fn add_to(self, list: &mut Vec<AppSpec>) {
+        if list.iter().any(|s| s.patterns == self.patterns) {
+            return;
+        }
+        match list.iter_mut().find(|s| s.label == self.label) {
+            Some(same) => same.patterns.extend(self.patterns),
+            None => list.push(self),
+        }
     }
 
     /// Length of the longest pattern that matches, without wildcards.
@@ -66,7 +92,8 @@ fn name_matches(pattern: &str, name: &str) -> bool {
         return wildcard(pattern, name);
     }
     match name.strip_prefix(pattern) {
-        Some(rest) => rest.chars().next().is_none_or(|c| !c.is_alphanumeric()),
+        // Not just any sign: Notepad++ is not a part of Notepad.
+        Some(rest) => rest.is_empty() || rest.starts_with([' ', '-', '_', '.', '(']),
         None => false,
     }
 }
@@ -111,7 +138,15 @@ pub enum Owner {
 pub struct Tracker {
     specs: Vec<AppSpec>,
     own_pid: u32,
-    known: HashMap<u32, (u64, Owner)>,
+    known: HashMap<u32, Known>,
+}
+
+#[derive(Clone, Copy)]
+struct Known {
+    created: u64,
+    owner: Owner,
+    /// What its children get.
+    passes_on: Owner,
 }
 
 impl Tracker {
@@ -137,6 +172,14 @@ impl Tracker {
             .map(|p| self.decide_alone(p, own_name.as_deref()))
             .collect();
 
+        let passes_on = |i: usize, owner: Owner| {
+            if owner == Owner::Own || normalize(procs[i].name) == SHELL {
+                Owner::Other
+            } else {
+                owner
+            }
+        };
+
         for start in 0..procs.len() {
             // Walk up to the nearest ancestor with a known owner, then give
             // that owner to the whole chain.
@@ -144,27 +187,21 @@ impl Tracker {
             let mut at = start;
             let owner = loop {
                 if let Some(o) = done[at] {
-                    break o;
+                    break if at == start { o } else { passes_on(at, o) };
                 }
                 chain.push(at);
                 let p = &procs[at];
                 match index.get(&p.parent) {
-                    // A "parent" younger than its child only reuses the id.
                     Some(&up) if procs[up].created <= p.created && !chain.contains(&up) => at = up,
-                    Some(_) => break Owner::Other,
-                    None => {
+                    // The parent has exited; a younger process with its id is
+                    // somebody else. It may be known from the last snapshot.
+                    _ => {
                         break match self.known.get(&p.parent) {
-                            Some(&(created, o)) if created <= p.created => o,
+                            Some(k) if k.created <= p.created => k.passes_on,
                             _ => Owner::Other,
                         }
                     }
                 }
-            };
-            // What plux-bench starts is neither itself nor a measured program.
-            let owner = if owner == Owner::Own {
-                Owner::Other
-            } else {
-                owner
             };
             for i in chain {
                 done[i] = Some(owner);
@@ -178,7 +215,15 @@ impl Tracker {
         self.known = procs
             .iter()
             .zip(&owners)
-            .map(|(p, &o)| (p.pid, (p.created, o)))
+            .enumerate()
+            .map(|(i, (p, &owner))| {
+                let known = Known {
+                    created: p.created,
+                    owner,
+                    passes_on: passes_on(i, owner),
+                };
+                (p.pid, known)
+            })
             .collect();
         owners
     }
@@ -191,9 +236,9 @@ impl Tracker {
         if p.pid == 0 {
             return Some(Owner::Other);
         }
-        if let Some(&(created, owner)) = self.known.get(&p.pid) {
-            if created == p.created {
-                return Some(owner);
+        if let Some(known) = self.known.get(&p.pid) {
+            if known.created == p.created {
+                return Some(known.owner);
             }
         }
         let name = normalize(p.name);
@@ -239,9 +284,30 @@ mod tests {
         let s = spec("My chat = chat*, helper.exe");
         assert_eq!(s.label, "My chat");
         assert_eq!(s.patterns, ["chat*", "helper"]);
-        for bad in ["", "=", "a=", "=a", "*", " , "] {
+        for bad in ["", "=", "a=", "=a", "*", " , ", "a:b", "C:\\", "what?"] {
             assert!(AppSpec::parse(bad).is_none(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn only_the_file_name_of_a_path_is_kept() {
+        for path in [
+            r"C:\Users\Someone\My App.exe",
+            r".\My App.exe",
+            "D:/My App.exe",
+        ] {
+            let s = spec(path);
+            assert_eq!((&*s.label, &*s.patterns[0]), ("My App.exe", "my app"));
+        }
+    }
+
+    #[test]
+    fn the_same_program_is_added_once() {
+        let mut list = Vec::new();
+        for s in ["app", "App.exe", "A=app", "Chat=one", "Chat=two"] {
+            spec(s).add_to(&mut list);
+        }
+        assert_eq!(list, [spec("app"), spec("Chat=one,two")]);
     }
 
     #[test]
@@ -253,12 +319,38 @@ mod tests {
         yes("discord", "Discord Helper.exe");
         no("discord", "discordant.exe");
         no("discord", "my-discord.exe");
+        yes("notepad", "Notepad (2).exe");
+        no("notepad", "notepad++.exe");
+        yes("notepad++", "notepad++.exe");
         yes("disc*", "DiscordPTB.exe");
         yes("*disc*", "my-discord.exe");
         yes("a*b*c", "a1b2c.exe");
         no("a*b*c", "ab.exe");
         no("ab*ba", "aba.exe");
         yes("чат", "Чат.exe");
+    }
+
+    #[test]
+    fn programs_started_from_the_shell_are_not_a_part_of_it() {
+        use Owner::{App, Other};
+        let mut t = Tracker::new(vec![spec("explorer"), spec("game")], OWN);
+        let shell = p(10, 4, 10, "explorer.exe");
+        let game = p(20, 10, 20, "game.exe");
+        let helper = p(21, 20, 21, "helper.exe");
+        let editor = p(30, 10, 30, "editor.exe");
+        let window = p(11, 10, 11, "explorer.exe");
+        let owners = t.assign(&[shell, game, helper, editor, window]);
+        assert_eq!(owners, [App(0), App(1), App(1), Other, App(0)]);
+        // Also after the shell has crashed and is gone.
+        assert_eq!(t.assign(&[p(31, 10, 31, "late.exe")]), [Other]);
+    }
+
+    #[test]
+    fn a_reused_id_does_not_hide_the_parent() {
+        let mut t = Tracker::new(vec![spec("app")], OWN);
+        t.assign(&[p(100, 4, 5, "app.exe")]);
+        let owners = t.assign(&[p(200, 100, 10, "helper.exe"), p(100, 4, 11, "other.exe")]);
+        assert_eq!(owners, [Owner::App(0), Owner::Other]);
     }
 
     #[test]

@@ -63,6 +63,10 @@ While recording, type a text and press Enter to put a mark. The files appear in
 the current folder, or where `--out` says. A console opened as administrator
 starts in the Windows folder; from there they go to `Documents\plux-bench`.
 
+To open the CSV in Excel use *Data → From Text/CSV* with a comma as the delimiter
+and *English* as the locale: with many regional settings a double click puts
+everything into one column.
+
 **Administrator rights** are optional. Only the network per program needs them.
 Without the rights the report says so instead of guessing.
 
@@ -89,7 +93,14 @@ process started by one that belongs. A name matches if it is equal to yours or
 continues it with a separator (`discord` → `Discord.exe`, `discord-helper.exe`,
 but not `discordant.exe`). Every process is counted once; if several of your names
 fit, it goes to the longest one. The report lists the
-executables that were counted.
+executables that were counted. Worth knowing:
+
+- Windows Explorer starts everything you open from the desktop or the taskbar.
+  Those programs do not count as its part.
+- A browser that was opened by a link in a chat counts as a part of the chat. Start
+  the browser first, or measure it as a program of its own.
+- If a program was started by a small launcher that has already exited, it is only
+  found by its own name.
 
 ## Accuracy
 
@@ -116,9 +127,14 @@ executables that were counted.
   shows the share of time.
 - Memory does not include pages shared with other programs, so the sum over all
   programs is less than the memory in use.
-- Some video drivers report video memory with a delay or count shared surfaces
-  twice. That is visible in Task Manager in the same way.
-- Network events arrive up to about a second late.
+- Video memory per program is the weakest number here, and Task Manager's
+  *Details* have it from the same counter. Memory shared by several processes of a
+  program is counted more than once, and the counter
+  [may grow without a real leak](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/gpu-process-memory-counters-report-wrong-value)
+  each time a program releases its video memory and takes it again. Compare with the
+  line of the whole system, which does not have this problem.
+- Network events arrive up to about a second late. If Windows drops some of them, the
+  report says so and leaves those seconds empty.
 - "—" means "not measured". It is never replaced with zero.
 - **p95**: 95 % of the seconds were not above this value.
 

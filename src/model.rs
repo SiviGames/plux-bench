@@ -153,6 +153,9 @@ pub struct Capabilities {
     pub disk: DiskSource,
     /// Per-program network (needs administrator rights).
     pub app_network: bool,
+    /// Windows has dropped some network events. The samples concerned have no
+    /// network per program.
+    pub network_gaps: bool,
     pub gpu: bool,
 }
 

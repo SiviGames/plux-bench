@@ -1,6 +1,6 @@
 //! CSV with the raw samples: one row per program per sample, one per mark.
 
-use crate::model::{AppRecord, Mark, Metric, Sample, Values};
+use crate::model::{AppRecord, Mark, Metric, Recording, Sample, Values};
 use std::fmt::Write;
 
 /// Quotes a field when needed. A leading `=`, `+`, `-` or `@` gets an
@@ -62,6 +62,20 @@ pub fn mark_row(mark: &Mark) -> String {
         s.push(',');
     }
     s.push_str("\r\n");
+    s
+}
+
+/// The complete file, for when it could not be written during the recording.
+pub fn whole(rec: &Recording) -> String {
+    let mut s = header();
+    let mut marks = rec.marks.iter().peekable();
+    for sample in &rec.samples {
+        while let Some(m) = marks.next_if(|m| m.t <= sample.t) {
+            s += &mark_row(m);
+        }
+        s += &sample_rows(sample, &rec.apps);
+    }
+    s.extend(marks.map(mark_row));
     s
 }
 

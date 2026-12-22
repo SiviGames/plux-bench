@@ -7,6 +7,7 @@
 use super::collector::{running, WinSource};
 use super::console::{clock, default_label, on_console_stop};
 use super::{hotkeys, prompt, util};
+use crate::cli::WindowArgs;
 use crate::lang::Lang;
 use crate::matcher::{normalize, AppSpec, Owner, ProcId, Tracker};
 use crate::model::{Capabilities, Metric, Sample, Values, MAX_APPS};
@@ -60,9 +61,10 @@ const MIN_SIZE: (i32, i32) = (700, 500);
 
 /// Opens the window and returns when it has been closed. A recording that is
 /// still running then is saved first.
-pub fn run(lang: Lang, preselected: Vec<String>) -> Result<(), String> {
-    let window = Window::create(lang)?;
-    window.preselect(&preselected);
+pub fn run(lang: Lang, args: WindowArgs) -> Result<(), String> {
+    let out_dir = args.out_dir.unwrap_or_else(util::default_report_dir);
+    let window = Window::create(lang, out_dir)?;
+    window.preselect(&args.programs);
     window.refresh();
     window.show();
 
@@ -131,6 +133,7 @@ impl Notifier {
 struct Window {
     hwnd: HWND,
     lang: Lang,
+    out_dir: PathBuf,
     controls: Controls,
     fonts: RefCell<Rc<Fonts>>,
     mode: Cell<Mode>,
@@ -216,7 +219,7 @@ impl Fonts {
 // ------------------------------------------------------------- creation
 
 impl Window {
-    fn create(lang: Lang) -> Result<Rc<Window>, String> {
+    fn create(lang: Lang, out_dir: PathBuf) -> Result<Rc<Window>, String> {
         let hwnd = unsafe {
             InitCommonControlsEx(&INITCOMMONCONTROLSEX {
                 dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -254,6 +257,7 @@ impl Window {
         let window = Rc::new(Window {
             hwnd,
             lang,
+            out_dir,
             last_focus: Cell::new(controls.search),
             controls,
             fonts: RefCell::new(Rc::new(Fonts::new(dpi_of(hwnd)))),
@@ -801,9 +805,7 @@ fn selected_specs(chosen: &[Program], typed: &str) -> Result<Vec<AppSpec>, Strin
     });
     let mut specs: Vec<AppSpec> = Vec::new();
     for spec in from_list.chain(parse_names(typed)?) {
-        if !specs.iter().any(|s| s.patterns == spec.patterns) {
-            specs.push(spec);
-        }
+        spec.add_to(&mut specs);
     }
     Ok(specs)
 }
@@ -847,11 +849,15 @@ fn describe_selection(specs: &[AppSpec], running: &[Program], lang: Lang) -> Str
 }
 
 /// The arguments that open the window with the same selection.
-fn restart_arguments(lang: Lang, chosen: &[Program], typed: &str) -> String {
+///
+/// The rights may come from another account, but the reports have to stay
+/// with the user who asked for them.
+fn restart_arguments(lang: Lang, out_dir: &Path, chosen: &[Program], typed: &str) -> String {
     // These characters would mean something else in a name.
     let from_list = chosen.iter().map(|p| p.label().replace([',', '='], "*"));
     let typed = typed.split(',').map(|s| s.trim().to_string());
-    let mut line = format!("--lang {} window --", lang.code());
+    let out_dir = quote_argument(&out_dir.to_string_lossy());
+    let mut line = format!("--lang {} window --out {out_dir} --", lang.code());
     for name in from_list.chain(typed).filter(|n| !n.is_empty()) {
         line.push(' ');
         line += &quote_argument(&name);
@@ -1017,7 +1023,7 @@ impl Window {
             return;
         }
         let typed = window_text(self.controls.other);
-        let arguments = restart_arguments(self.lang, &self.chosen.borrow(), &typed);
+        let arguments = restart_arguments(self.lang, &self.out_dir, &self.chosen.borrow(), &typed);
         // The new window needs the same keys as soon as it opens.
         self.restarting.set(true);
         self.unregister_hotkeys();
@@ -1085,7 +1091,8 @@ impl Window {
         let config = Config {
             apps: specs,
             interval: Duration::from_secs(1),
-            out_dir: util::default_report_dir(),
+            spare_dir: util::spare_report_dir(&self.out_dir),
+            out_dir: self.out_dir.clone(),
             lang: self.lang,
             started: util::local_time(),
             own_pid: std::process::id(),
@@ -2045,6 +2052,7 @@ mod tests {
             cpu: CpuSource::Cycles,
             disk: DiskSource::Physical,
             app_network: true,
+            network_gaps: false,
             gpu: true,
         };
         assert_eq!(not_measured(caps, Lang::En), "");
@@ -2075,8 +2083,8 @@ mod tests {
     fn restart_keeps_the_selection() {
         let chosen = [program("My Chat.exe"), program("-a,b=c.exe")];
         assert_eq!(
-            restart_arguments(Lang::Uk, &chosen, "disc*, , -x"),
-            r#"--lang uk window -- "My Chat" "-a*b*c" "disc*" "-x""#
+            restart_arguments(Lang::Uk, Path::new(r"D:\My x"), &chosen, "disc*, , -x"),
+            r#"--lang uk window --out "D:\My x" -- "My Chat" "-a*b*c" "disc*" "-x""#
         );
     }
 

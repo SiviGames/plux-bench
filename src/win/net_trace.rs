@@ -13,10 +13,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE,
+};
 use windows_sys::Win32::System::Diagnostics::Etw::*;
+use windows_sys::Win32::System::Threading::CreateMutexW;
 
-const SESSION: &str = "plux-bench-network";
+/// So many recordings can listen at the same time.
+const SESSIONS: u32 = 4;
 const KERNEL_NETWORK: GUID = GUID::from_u128(0x7dd42a49_5329_4832_8dfd_43d979153a88);
 /// IPv4 and IPv6 events of the provider.
 const KEYWORDS: u64 = 0x10 | 0x20;
@@ -33,6 +37,45 @@ pub struct NetTrace {
     trace: PROCESSTRACE_HANDLE,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    /// Events that Windows has dropped so far.
+    lost: u32,
+    /// Whether some part of the traffic was missed.
+    incomplete: bool,
+    /// Dropped last: the name is taken until the session has been stopped.
+    _name: SessionName,
+}
+
+/// A session name that no other running plux-bench uses. The mutex disappears
+/// with its process even if that is killed, while the session stays. So a
+/// session with a free name is a leftover and may be stopped.
+struct SessionName {
+    name: Vec<u16>,
+    mutex: HANDLE,
+}
+
+impl SessionName {
+    fn reserve() -> Option<Self> {
+        (1..=SESSIONS).find_map(|n| {
+            let name = format!("plux-bench-network-{n}");
+            let lock = wide(format!("Global\\{name}"));
+            let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, lock.as_ptr()) };
+            let taken = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+            if mutex.is_null() {
+                return None;
+            }
+            let this = SessionName {
+                name: wide(name),
+                mutex,
+            };
+            (!taken).then_some(this)
+        })
+    }
+}
+
+impl Drop for SessionName {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.mutex) };
+    }
 }
 
 /// `EVENT_TRACE_PROPERTIES` followed by the room Windows needs for the name.
@@ -59,15 +102,22 @@ fn properties() -> Properties {
     p
 }
 
-fn control(session: CONTROLTRACE_HANDLE, name: *const u16, code: EVENT_TRACE_CONTROL) {
+/// Returns the state of the session, if Windows has told it.
+fn control(
+    session: CONTROLTRACE_HANDLE,
+    name: *const u16,
+    code: EVENT_TRACE_CONTROL,
+) -> Option<EVENT_TRACE_PROPERTIES> {
     let mut p = properties();
-    unsafe { ControlTraceW(session, name, &mut p.head, code) };
+    let status = unsafe { ControlTraceW(session, name, &mut p.head, code) };
+    (status == ERROR_SUCCESS).then_some(p.head)
 }
 
 impl NetTrace {
     /// `None` without administrator rights.
     pub fn open() -> Option<Self> {
-        let name = wide(SESSION);
+        let reserved = SessionName::reserve()?;
+        let name = &reserved.name;
         let mut session = CONTROLTRACE_HANDLE::default();
         let mut start =
             || unsafe { StartTraceW(&mut session, name.as_ptr(), &mut properties().head) };
@@ -91,6 +141,9 @@ impl NetTrace {
             trace: PROCESSTRACE_HANDLE { Value: u64::MAX },
             shared: shared.clone(),
             thread: None,
+            lost: 0,
+            incomplete: false,
+            _name: reserved,
         };
         unsafe {
             let enabled = EnableTraceEx2(
@@ -106,7 +159,7 @@ impl NetTrace {
             if enabled != ERROR_SUCCESS {
                 return None;
             }
-            let mut session_name = name.clone();
+            let mut session_name = trace._name.name.clone();
             let mut log = EVENT_TRACE_LOGFILEW {
                 LoggerName: session_name.as_mut_ptr(),
                 // Valid for as long as `trace.shared` lives: `drop` joins the
@@ -139,13 +192,26 @@ impl NetTrace {
         control(self.session, std::ptr::null(), EVENT_TRACE_CONTROL_FLUSH);
     }
 
-    /// Bytes since the previous call. `None` once the session is gone, so
-    /// that a stopped trace does not look like silence on the network.
-    pub fn take(&self) -> Option<HashMap<u32, (u64, u64)>> {
-        if self.shared.ended.load(Ordering::Relaxed) {
-            return None;
-        }
-        Some(std::mem::take(&mut *lock(&self.shared.bytes)))
+    /// Bytes since the previous call. `None` if some are missing, because
+    /// Windows has dropped events or the session is gone: too little traffic
+    /// must not look like a measurement.
+    pub fn take(&mut self) -> Option<HashMap<u32, (u64, u64)>> {
+        let bytes = std::mem::take(&mut *lock(&self.shared.bytes));
+        let state = control(self.session, std::ptr::null(), EVENT_TRACE_CONTROL_QUERY);
+        let lost = state.map_or(self.lost, |s| {
+            s.EventsLost
+                .saturating_add(s.RealTimeBuffersLost)
+                .saturating_add(s.LogBuffersLost)
+        });
+        let missing = lost != self.lost || self.shared.ended.load(Ordering::Relaxed);
+        self.lost = lost;
+        self.incomplete |= missing;
+        (!missing).then_some(bytes)
+    }
+
+    /// Whether some part of the traffic was missed since the start.
+    pub fn incomplete(&self) -> bool {
+        self.incomplete
     }
 }
 

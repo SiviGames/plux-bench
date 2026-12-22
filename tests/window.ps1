@@ -3,7 +3,8 @@
 # report. Leaves screenshots in -Shots.
 #
 # Some CI machines show the first-run pages of Windows over everything. Nothing
-# is typed or clicked there: the label then goes straight to the prompt, and the
+# is typed or clicked there, and they keep Ctrl+Shift+F10 for themselves. So the
+# button is used for the mark, the label goes straight to the prompt, and the
 # pictures are taken of the windows themselves.
 param([Parameter(Mandatory)][string]$Exe, [string]$Shots = 'screenshots')
 $ErrorActionPreference = 'Stop'
@@ -84,9 +85,15 @@ if (-not $covered) {
     Start-Sleep 1
     if ((Front) -ne 'other program') { throw "the other program is not in front, but '$(Front)'" }
 }
-Press $ctrl, $shift, $f10
+if ($covered) {
+    $app.Refresh()
+    $button = [Win.Api]::FindWindowEx($app.MainWindowHandle, 0, 'BUTTON', 'Поставити мітку')
+    [void][Win.Api]::PostMessage($button, 0x00F5, 0, 0) # BM_CLICK
+} else {
+    Press $ctrl, $shift, $f10
+}
 Start-Sleep 1
-if ((Find-Prompt) -eq 0) { throw 'the key has not opened the prompt' }
+if ((Find-Prompt) -eq 0) { throw 'the prompt has not opened' }
 if ($covered) {
     $edit = [Win.Api]::FindWindowEx((Find-Prompt), 0, 'EDIT', [NullString]::Value)
     [void][Win.Api]::SendMessage($edit, 0x000C, 0, $label) # WM_SETTEXT

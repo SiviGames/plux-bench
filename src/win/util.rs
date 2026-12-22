@@ -120,24 +120,36 @@ pub fn default_report_dir() -> PathBuf {
 /// The current folder; but a console opened as administrator starts in the
 /// Windows folder, where reports do not belong.
 pub fn console_report_dir() -> PathBuf {
-    let mut buf = [0u16; 260];
-    let n = unsafe { GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
-    let windows = from_wide(&buf[..(n as usize).min(buf.len())]).to_lowercase();
     // By whole folder names: `C:\WindowsTools` is a normal folder.
     let lower = |d: &Path| PathBuf::from(d.to_string_lossy().to_lowercase());
     match std::env::current_dir() {
-        Ok(d) if !lower(&d).starts_with(&windows) => d,
+        Ok(d) if !lower(&d).starts_with(lower(&windows_dir())) => d,
         _ => default_report_dir(),
     }
 }
 
+/// Where the files go if `dir` fails.
+pub fn spare_report_dir(dir: &Path) -> PathBuf {
+    Some(default_report_dir())
+        .filter(|d| d != dir)
+        .unwrap_or_else(|| std::env::temp_dir().join("plux-bench"))
+}
+
+fn windows_dir() -> PathBuf {
+    let mut buf = [0u16; 260];
+    let n = unsafe { GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
+    from_wide(&buf[..(n as usize).min(buf.len())]).into()
+}
+
 /// Opens a file or folder with its default program.
 pub fn open_path(path: &Path) -> bool {
+    // Explorer understands neither `/` nor relative paths.
+    let path = &std::path::absolute(path).unwrap_or(path.into());
     // An elevated browser would be a needless risk (and some refuse to start),
     // while Explorer hands the file over to the normal desktop session.
     if is_elevated() {
         let quoted = format!("\"{}\"", path.display());
-        shell_execute("open", "explorer.exe", &quoted)
+        shell_execute("open", windows_dir().join("explorer.exe"), &quoted)
     } else {
         shell_execute("open", path, "")
     }

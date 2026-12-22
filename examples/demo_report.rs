@@ -123,6 +123,7 @@ fn main() {
             cpu: CpuSource::Cycles,
             disk: DiskSource::Physical,
             app_network: true,
+            network_gaps: false,
             gpu: true,
         },
         apps: vec![

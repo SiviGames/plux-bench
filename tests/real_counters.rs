@@ -145,12 +145,17 @@ fn known_loads_are_measured() {
             .collect(),
         interval: Duration::from_secs(1),
         out_dir: dir.join("out"),
+        spare_dir: dir.join("spare"),
         lang: Lang::En,
         started: util::local_time(),
         own_pid: std::process::id(),
     };
     let recorder = Recorder::start(config, WinSource::open, |_| {}).unwrap();
-    std::thread::sleep(Duration::from_millis(7100));
+    // A second recording at the same time must not disturb the first one.
+    let second = WinSource::open().unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    drop(second);
+    std::thread::sleep(Duration::from_millis(6000));
     let out = recorder.stop().unwrap();
     for c in &mut children {
         assert!(c.wait().unwrap().success());
@@ -186,7 +191,10 @@ fn known_loads_are_measured() {
     if !rec.system.os.contains("Server") {
         assert_eq!(rec.caps.disk, DiskSource::Physical);
     }
+    assert!(!rec.caps.network_gaps);
     if rec.caps.app_network {
+        let counted = |s: &plux_bench::model::Sample| s.apps[3].get(Metric::NetSend).is_some();
+        assert!(counted(&rec.samples[5]) || !rec.samples[5].apps[3].is_running());
         let sent = total(rec, 3, Metric::NetSend) / 1e6;
         between("sent, million bytes", sent, 1.98, 2.02);
         between("others sent", total(rec, 0, Metric::NetSend), 0.0, 0.0);

@@ -30,6 +30,12 @@ pub fn parse_instance(name: &str) -> Option<Instance> {
     })
 }
 
+/// Adapter of an instance of "GPU Adapter Memory": `luid_0x..._0x..._phys_0`.
+pub fn parse_adapter(name: &str) -> Option<u32> {
+    let id = name.strip_prefix("luid_0x")?.split('_').nth(1)?;
+    u32::from_str_radix(id.strip_prefix("0x")?, 16).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -45,6 +51,11 @@ mod tests {
         assert_ne!(b.engine, c.engine);
         let m = parse_instance("pid_42_luid_0x00000000_0x0000C2A4_phys_0").unwrap();
         assert_eq!(m.pid, 42);
+        assert_eq!(
+            parse_adapter("luid_0x00000000_0x0000C2A4_phys_0"),
+            Some(0xC2A4)
+        );
+        assert_eq!(parse_adapter("_Total"), None);
     }
 
     #[test]

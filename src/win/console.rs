@@ -3,7 +3,7 @@
 use super::collector::{running, WinSource};
 use super::hotkeys::MarkKey;
 use super::{gui, hotkeys, util};
-use crate::cli::{self, Command, RecordArgs};
+use crate::cli::{self, Command, RecordArgs, WindowArgs};
 use crate::lang::Lang;
 use crate::matcher::normalize;
 use crate::model::{Capabilities, DiskSource, Metric, Recording};
@@ -35,7 +35,7 @@ pub fn main() -> ExitCode {
     let result = cli::parse(&args, system_lang).and_then(|a| {
         let lang = a.lang.unwrap_or(system_lang);
         match a.command {
-            Command::Window(programs) => window(programs, lang)?,
+            Command::Window(args) => window(args, lang)?,
             Command::Help => say(cli::help(lang)),
             Command::Version => say(concat!("plux-bench ", env!("CARGO_PKG_VERSION"), "\n")),
             Command::List => list(lang)?,
@@ -91,9 +91,9 @@ fn megabytes(bytes: f64) -> String {
     format!("{:.0} MB", bytes / 1024.0 / 1024.0)
 }
 
-fn window(programs: Vec<String>, lang: Lang) -> Result<(), String> {
+fn window(args: WindowArgs, lang: Lang) -> Result<(), String> {
     leave_own_console();
-    let result = gui::run(lang, programs);
+    let result = gui::run(lang, args);
     DONE.store(true, Ordering::Relaxed);
     result
 }
@@ -176,10 +176,12 @@ fn record(args: RecordArgs, lang: Lang) -> Result<(), String> {
     });
 
     let specs = args.apps.clone();
+    let out_dir = args.out_dir.unwrap_or_else(util::console_report_dir);
     let config = Config {
         apps: args.apps,
         interval: args.interval,
-        out_dir: args.out_dir.unwrap_or_else(util::console_report_dir),
+        spare_dir: util::spare_report_dir(&out_dir),
+        out_dir,
         lang,
         started: util::local_time(),
         own_pid: std::process::id(),

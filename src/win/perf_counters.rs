@@ -3,7 +3,7 @@
 
 use super::util::{from_wide_ptr, wide};
 use crate::accounting::{GpuLoad, GpuMemory};
-use crate::gpu::parse_instance;
+use crate::gpu::{parse_adapter, parse_instance};
 use std::collections::HashMap;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::System::Performance::*;
@@ -25,6 +25,8 @@ pub struct PerfCounters {
     /// Software "adapters" that must not count as a GPU.
     software_adapters: Vec<u32>,
     buf: Vec<u64>,
+    /// Snapshots so far without any answer about the GPU.
+    gpu_silent: u32,
 }
 
 impl PerfCounters {
@@ -52,13 +54,16 @@ impl PerfCounters {
                 disk_read: add(r"\PhysicalDisk(_Total)\Disk Read Bytes/sec"),
                 disk_write: add(r"\PhysicalDisk(_Total)\Disk Write Bytes/sec"),
                 software_adapters,
-                buf: vec![0; 8 * 1024],
+                buf: vec![0; 32 * 1024],
+                gpu_silent: 0,
             })
         }
     }
 
+    /// Whether the GPU counters work. The first reading of a rate is always
+    /// empty, so they get a few tries.
     pub fn has_gpu(&self) -> bool {
-        self.engine.is_some()
+        self.engine.is_some() && self.gpu_silent < 3
     }
 
     /// Reads all counters at once; the getters below use these values.
@@ -69,7 +74,7 @@ impl PerfCounters {
     pub fn gpu_load(&mut self) -> Option<Vec<GpuLoad>> {
         let mut out = Vec::new();
         let software = self.software_adapters.clone();
-        self.each(self.engine?, |name, percent| {
+        let ok = self.each(self.engine?, |name, percent| {
             if let Some(i) = parse_instance(name) {
                 if percent > 0.0 && !software.contains(&i.adapter) {
                     out.push(GpuLoad {
@@ -79,8 +84,9 @@ impl PerfCounters {
                     });
                 }
             }
-        })
-        .then_some(out)
+        });
+        self.gpu_silent = if ok { 0 } else { self.gpu_silent + 1 };
+        ok.then_some(out)
     }
 
     pub fn gpu_memory(&mut self) -> Option<Vec<GpuMemory>> {
@@ -114,9 +120,15 @@ impl PerfCounters {
     /// Dedicated and shared video memory in use on the whole machine.
     pub fn adapter_memory(&mut self) -> (Option<f64>, Option<f64>) {
         let (dedicated, shared) = (self.adapter_dedicated, self.adapter_shared);
+        let software = self.software_adapters.clone();
         let mut total = |c: Option<PDH_HCOUNTER>| {
             let mut sum = 0.0;
-            self.each(c?, |_, v| sum += v).then_some(sum)
+            self.each(c?, |name, v| {
+                if !parse_adapter(name).is_some_and(|a| software.contains(&a)) {
+                    sum += v;
+                }
+            })
+            .then_some(sum)
         };
         (total(dedicated), total(shared))
     }
@@ -147,8 +159,20 @@ impl PerfCounters {
                     items,
                 )
             };
-            if status == PDH_MORE_DATA {
-                self.buf.resize((bytes as usize).div_ceil(8) + 1024, 0);
+            // Which of the two it is depends on the version of Windows, and
+            // only a call without a buffer returns the right size.
+            if matches!(status, PDH_MORE_DATA | PDH_INVALID_ARGUMENT) {
+                let (mut need, mut count) = (0u32, 0u32);
+                let format = PDH_FMT_DOUBLE | NO_CAP;
+                let size = unsafe {
+                    PdhGetFormattedCounterArrayW(counter, format, &mut need, &mut count, null_mut())
+                };
+                if size != PDH_MORE_DATA {
+                    return false;
+                }
+                // Some room for instances that appear in the meantime.
+                let want = (need as usize).div_ceil(8) + 1024;
+                self.buf.resize(want.max(self.buf.len()), 0);
                 continue;
             }
             if status != 0 {
@@ -173,5 +197,29 @@ impl PerfCounters {
 impl Drop for PerfCounters {
     fn drop(&mut self) {
         unsafe { PdhCloseQuery(self.query) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// There is no GPU in CI, but every wildcard counter is read the same way.
+    #[test]
+    fn a_small_buffer_grows() {
+        let mut c = PerfCounters::open(false, Vec::new()).unwrap();
+        let mut counter: PDH_HCOUNTER = null_mut();
+        let path = wide(r"\Process(*)\ID Process");
+        let status = unsafe { PdhAddEnglishCounterW(c.query, path.as_ptr(), 0, &mut counter) };
+        if status != 0 {
+            println!("no such counter here (Wine): 0x{status:08X}");
+            return;
+        }
+        c.buf = vec![0; 4];
+        assert!(c.collect());
+        let mut own = false;
+        assert!(c.each(counter, |_, id| own |= id == f64::from(std::process::id())));
+        assert!(own);
+        assert!(c.buf.len() > 1024);
     }
 }

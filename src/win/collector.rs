@@ -14,11 +14,13 @@ use std::time::Instant;
 use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
 use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
-use windows_sys::Win32::System::Threading::GetSystemTimes;
+use windows_sys::Win32::System::Threading::{GetActiveProcessorGroupCount, GetSystemTimes};
 
 pub struct WinSource {
     start: Instant,
     processors: u32,
+    /// More than 64 processors, which Windows splits into groups.
+    groups: bool,
     use_cycles: bool,
     processes: ProcessList,
     counters: Option<PerfCounters>,
@@ -34,6 +36,7 @@ impl WinSource {
         Ok(WinSource {
             start: Instant::now(),
             processors: sysinfo::logical_processors(),
+            groups: unsafe { GetActiveProcessorGroupCount() } > 1,
             use_cycles: !sysinfo::is_arm(),
             processes: ProcessList::open()?,
             counters: PerfCounters::open(!hardware.is_empty(), software_ids),
@@ -67,7 +70,12 @@ impl Source for WinSource {
         let clock = self.use_cycles.then(clock_cycles).flatten();
         let procs = self.processes.read()?;
         let mut system = RawSystem {
-            cpu: system_times(),
+            // `GetSystemTimes` sees only one group.
+            cpu: if self.groups {
+                idle_process(&procs, time, self.processors)
+            } else {
+                system_times()
+            },
             net: interface_bytes(),
             ..Default::default()
         };
@@ -91,7 +99,7 @@ impl Source for WinSource {
             procs,
             gpu_load,
             gpu_memory,
-            net: self.net.as_ref().and_then(NetTrace::take),
+            net: self.net.as_mut().and_then(NetTrace::take),
             system,
         })
     }
@@ -106,6 +114,7 @@ impl Source for WinSource {
             },
             disk: self.processes.disk_source(),
             app_network: self.net.is_some(),
+            network_gaps: self.net.as_ref().is_some_and(NetTrace::incomplete),
             gpu: self.counters.as_ref().is_some_and(PerfCounters::has_gpu),
         }
     }
@@ -130,6 +139,13 @@ fn system_times() -> Option<(u64, u64)> {
             filetime_u64(kernel) + filetime_u64(user),
         )
     })
+}
+
+/// The same from the process list: the time of process 0 is the idle time of
+/// all processors. `time` in seconds.
+fn idle_process(procs: &[RawProc], time: f64, processors: u32) -> Option<(u64, u64)> {
+    let idle = procs.iter().find(|p| p.pid == 0)?.cpu_time;
+    Some((idle, (time * 1e7 * f64::from(processors)) as u64))
 }
 
 /// (RAM in use, commit charge) in bytes.
@@ -161,5 +177,38 @@ fn interface_bytes() -> Option<(u64, u64)> {
             .fold((0u64, 0u64), |a, r| (a.0 + r.InOctets, a.1 + r.OutOctets));
         FreeMibTable(table.cast());
         Some(total)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Computers with several groups are rare, so the two ways are compared
+    /// on a usual one.
+    #[test]
+    fn both_ways_to_the_idle_time_agree() {
+        let mut list = ProcessList::open().unwrap();
+        let processors = sysinfo::logical_processors();
+        let start = Instant::now();
+        let mut read = || {
+            let time = start.elapsed().as_secs_f64();
+            let times = system_times().unwrap();
+            let procs = list.read().unwrap();
+            Some((times, idle_process(&procs, time, processors)?))
+        };
+        let Some(before) = read() else {
+            println!("no idle process here (Wine)");
+            return;
+        };
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let after = read().unwrap();
+        let busy =
+            |a: (u64, u64), b: (u64, u64)| 100.0 - (b.0 - a.0) as f64 / (b.1 - a.1) as f64 * 100.0;
+        let (one, other) = (busy(before.0, after.0), busy(before.1, after.1));
+        println!("busy: {one:.1} % by GetSystemTimes, {other:.1} % by the idle process");
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            assert!((one - other).abs() < 5.0, "{one} {other}");
+        }
     }
 }
