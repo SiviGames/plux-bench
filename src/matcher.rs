@@ -3,7 +3,8 @@
 //! Rules, in order:
 //! 1. plux-bench itself is never a part of a measured program.
 //! 2. A process whose own name matches a pattern belongs to that program
-//!    (the first one listed, if several match).
+//!    (if several match, to the one with the longest pattern, so that
+//!    `code` next to `code - insiders` counts two different programs).
 //! 3. Any other process belongs to the same program as its parent.
 //!
 //! So every process is counted at most once, and a helper started by a
@@ -38,8 +39,13 @@ impl AppSpec {
         (!patterns.is_empty()).then_some(AppSpec { label, patterns })
     }
 
-    fn matches(&self, normalized: &str) -> bool {
-        self.patterns.iter().any(|p| name_matches(p, normalized))
+    /// Length of the longest pattern that matches, without wildcards.
+    fn matches(&self, normalized: &str) -> Option<usize> {
+        self.patterns
+            .iter()
+            .filter(|p| name_matches(p, normalized))
+            .map(|p| p.chars().filter(|&c| c != '*').count())
+            .max()
     }
 }
 
@@ -194,8 +200,15 @@ impl Tracker {
         if own_name == Some(name.as_str()) {
             return Some(Owner::Other);
         }
-        let app = self.specs.iter().position(|s| s.matches(&name))?;
-        Some(Owner::App(app))
+        let mut best = None;
+        for (app, spec) in self.specs.iter().enumerate() {
+            let length = spec.matches(&name);
+            // The first one listed, if equal.
+            if length > best.map(|(length, _)| length) {
+                best = length.map(|l| (l, app));
+            }
+        }
+        best.map(|(_, app)| Owner::App(app))
     }
 }
 
@@ -246,6 +259,21 @@ mod tests {
         no("a*b*c", "ab.exe");
         no("ab*ba", "aba.exe");
         yes("чат", "Чат.exe");
+    }
+
+    #[test]
+    fn the_longest_matching_name_wins() {
+        let specs = ["code", "co*", "code - insiders", "Again=code"];
+        let mut t = Tracker::new(specs.map(spec).to_vec(), OWN);
+        let owners = t.assign(&[
+            p(10, 4, 10, "Code.exe"),
+            p(11, 4, 11, "Code - Insiders.exe"),
+            p(12, 4, 12, "Code Helper.exe"),
+            p(13, 4, 13, "conhost.exe"),
+            p(14, 4, 14, "other.exe"),
+        ]);
+        use Owner::{App, Other};
+        assert_eq!(owners, [App(0), App(2), App(0), App(1), Other]);
     }
 
     #[test]

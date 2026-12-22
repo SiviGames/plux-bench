@@ -14,7 +14,8 @@ cargo deny check
 ```
 
 All of it works on Linux and macOS too, except for the Windows part (`src/win`),
-which CI builds and tests. To check it from Linux:
+which CI builds and tests. To check it from Linux, install MinGW-w64 and run
+`rustup target add x86_64-pc-windows-gnu`, then
 `cargo clippy --all-targets --target x86_64-pc-windows-gnu`.
 `cargo run --example demo_report -- demo.html` writes a report with generated data.
 

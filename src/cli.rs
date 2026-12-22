@@ -53,7 +53,8 @@ Programs:
 Options for record:
   -d, --duration <time>   stop by itself: 90, 90s, 10m, 1h
   -i, --interval <sec>    seconds between samples, 1 to 60 (default 1)
-  -o, --out <folder>      where to put the files (default: current folder)
+  -o, --out <folder>      where to put the files (default: current folder;
+                          Documents\\plux-bench if that is the Windows folder)
       --no-open           do not open the report in the browser
       --lang <en|uk>      language (default: that of Windows)
 
@@ -81,7 +82,8 @@ Run as administrator to also get the network of every program.
 Параметри для record:
   -d, --duration <час>    зупинитися самостійно: 90, 90s, 10m, 1h
   -i, --interval <сек>    секунд між замірами, від 1 до 60 (типово 1)
-  -o, --out <тека>        куди покласти файли (типово: поточна тека)
+  -o, --out <тека>        куди покласти файли (типово: поточна тека;
+                          Документи\\plux-bench, якщо це тека Windows)
       --no-open           не відкривати звіт у браузері
       --lang <en|uk>      мова (типово: мова Windows)
 

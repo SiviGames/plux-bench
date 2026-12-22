@@ -801,16 +801,9 @@ fn selected_specs(chosen: &[Program], typed: &str) -> Result<Vec<AppSpec>, Strin
     });
     let mut specs: Vec<AppSpec> = Vec::new();
     for spec in from_list.chain(parse_names(typed)?) {
-        if specs.iter().any(|s| s.patterns == spec.patterns) {
-            continue;
+        if !specs.iter().any(|s| s.patterns == spec.patterns) {
+            specs.push(spec);
         }
-        // A process goes to the first program that matches, and `game` also
-        // matches `game-server`: the longer name has to come first.
-        let before = specs.iter().position(|s| {
-            let covers = |p: &String| spec.patterns[0].starts_with(p.as_str());
-            s.patterns.iter().any(covers)
-        });
-        specs.insert(before.unwrap_or(specs.len()), spec);
     }
     Ok(specs)
 }
@@ -2026,10 +2019,10 @@ mod tests {
     }
 
     #[test]
-    fn selection_has_no_duplicates_and_longer_names_first() {
+    fn selection_has_no_duplicates() {
         let chosen = [program("Game.exe"), program("chat.exe")];
         let specs = selected_specs(&chosen, "game-server, CHAT.exe, other").unwrap();
-        assert_eq!(labels(&specs), ["game-server", "Game", "chat", "other"]);
+        assert_eq!(labels(&specs), ["Game", "chat", "game-server", "other"]);
         assert!(selected_specs(&[], "").unwrap().is_empty());
     }
 

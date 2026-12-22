@@ -123,8 +123,10 @@ pub fn console_report_dir() -> PathBuf {
     let mut buf = [0u16; 260];
     let n = unsafe { GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
     let windows = from_wide(&buf[..(n as usize).min(buf.len())]).to_lowercase();
+    // By whole folder names: `C:\WindowsTools` is a normal folder.
+    let lower = |d: &Path| PathBuf::from(d.to_string_lossy().to_lowercase());
     match std::env::current_dir() {
-        Ok(d) if !d.to_string_lossy().to_lowercase().starts_with(&windows) => d,
+        Ok(d) if !lower(&d).starts_with(&windows) => d,
         _ => default_report_dir(),
     }
 }

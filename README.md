@@ -60,7 +60,8 @@ plux-bench --help
 ```
 
 While recording, type a text and press Enter to put a mark. The files appear in
-the current folder, or where `--out` says.
+the current folder, or where `--out` says. A console opened as administrator
+starts in the Windows folder; from there they go to `Documents\plux-bench`.
 
 **Administrator rights** are optional. Only the network per program needs them.
 Without the rights the report says so instead of guessing.
@@ -70,6 +71,7 @@ Without the rights the report says so instead of guessing.
 | Number | Source | Meaning |
 |---|---|---|
 | CPU | `NtQuerySystemInformation`, cycles per process, against the processor's time stamp counter | 100 % = all logical processors busy. One busy thread on a 16-thread processor is 6.25 % |
+| CPU on ARM computers | the same call, kernel + user time | There is no usable cycle counter there. The report says which of the two it is |
 | CPU, column `cpu_time_pct` in the CSV | the same call, kernel + user time | The classic formula. Too coarse for programs that work in very short bursts |
 | CPU of the system | `GetSystemTimes` | |
 | Memory | the same call, private working set | The "Memory" column of Task Manager |
@@ -85,23 +87,27 @@ Without the rights the report says so instead of guessing.
 **Which processes belong to a program.** A process whose name matches; and any
 process started by one that belongs. A name matches if it is equal to yours or
 continues it with a separator (`discord` → `Discord.exe`, `discord-helper.exe`,
-but not `discordant.exe`). Every process is counted once. The report lists the
+but not `discordant.exe`). Every process is counted once; if several of your names
+fit, it goes to the longest one. The report lists the
 executables that were counted.
 
 ## Accuracy
 
 - Every change is checked by CI on Windows 11 and Windows Server: it starts programs
-  with a known load and compares. The table shows a run on Windows 11.
+  with a known load and compares. One such run:
 
-  | Load | Expected | Measured |
-  |---|---|---|
-  | One busy thread of four | 25 % | 24.8 % |
-  | 200 MB of memory | 200 MB | 201 MB |
-  | 64 MB written to disk | 64 MB | 64.01 MB |
-  | 2 000 000 bytes sent | 2.00 MB | 2.00 MB |
+  | Load | Expected | Windows 11 (ARM) | Windows Server 2025 (x64) |
+  |---|---|---|---|
+  | One busy thread of four | 25 % | 24.9 % by time | 24.9 % by cycles, 25.0 % by time |
+  | 200 MB of memory | 200 MB | 202 MB | 201 MB |
+  | 64 MB written to disk | 64 MB | 64.00 MB on the disk | 64.00 MB, all I/O |
+  | 2 000 000 bytes sent | 2.00 MB | 2.00 MB | 2.00 MB |
 
-  See [tests/real_counters.rs](tests/real_counters.rs). There is no video card in
-  CI, so the GPU numbers are only as good as the counters of Windows.
+  GitHub offers Windows 11 only on ARM, where the same x64 program runs in
+  emulation. A usual x64 computer with Windows 11 uses the CPU method of the last
+  column and the disk method of the one before it; that pair is not tested in CI.
+  There is no video card in CI either, so the GPU numbers are only as good as the
+  counters of Windows. See [tests/real_counters.rs](tests/real_counters.rs).
 - Sampling is once per second. A process that starts and ends between two samples
   is not seen, and the last fraction of a second of every process is lost.
   Peaks shorter than a second are averaged over that second.
