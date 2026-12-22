@@ -3,12 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
 <title>plux-bench</title>
-<style>{{STYLE}}</style>
+<style>
+{{STYLE}}
+</style>
 </head>
 <body>
-<pre id="out"></pre>
+<noscript>
+<p class="notice warn" lang="uk"><b>Звіту потрібен JavaScript.</b> Він малює графіки з даних усередині цього файлу й нічого не завантажує з інтернету. Дозвольте його для цього файлу. Сирі дані є у файлі CSV поруч.</p>
+<p class="notice warn" lang="en"><b>This report needs JavaScript.</b> It draws the charts from the data inside this file and loads nothing from the internet. Please allow it for this file. The raw data is in the CSV file next to it.</p>
+</noscript>
+<div id="app"></div>
 <script type="application/json" id="data">{{DATA}}</script>
-<script>{{SCRIPT}}</script>
+<script>
+{{SCRIPT}}
+</script>
 </body>
 </html>
