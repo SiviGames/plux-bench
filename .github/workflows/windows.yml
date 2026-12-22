@@ -59,3 +59,37 @@ jobs:
         with:
           name: sample-report
           path: sample
+
+  # The runner above is Windows Server. This one is Windows 11, like most
+  # users have; its processor is ARM and runs the x64 program in emulation.
+  windows11:
+    runs-on: windows-11-arm
+    env:
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup target add x86_64-pc-windows-msvc
+      - run: cargo test --locked --test real_counters -- --nocapture
+      - name: The same without administrator rights
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = 'C:\Users\Public\plux-bench-test'
+          New-Item $dir -ItemType Directory | Out-Null
+          $exe = Get-ChildItem target -Recurse -Filter 'real_counters-*.exe' | Select-Object -First 1
+          Copy-Item $exe "$dir\real_counters.exe"
+          icacls $dir /grant 'Users:(OI)(CI)F' | Out-Null
+          # A throwaway account on a throwaway machine.
+          $password = ConvertTo-SecureString "$(New-Guid)aA1!" -AsPlainText -Force
+          New-LocalUser tester -Password $password | Out-Null
+          Add-LocalGroupMember -Group Users -Member tester
+          $user = [pscredential]::new("$env:COMPUTERNAME\tester", $password)
+          $run = "set TEMP=$dir& set TMP=$dir& $dir\real_counters.exe --nocapture > $dir\out.txt 2>&1"
+          $p = Start-Process cmd -ArgumentList "/c $run" -Credential $user -WorkingDirectory $dir -PassThru
+          Wait-Process -Id $p.Id -Timeout 90
+          $out = Get-Content "$dir\out.txt"
+          $out
+          if (-not ($out -match 'elevated: false')) { throw 'it still had administrator rights' }
+          if (-not ($out -match 'test result: ok. 1 passed')) { throw 'the test failed' }

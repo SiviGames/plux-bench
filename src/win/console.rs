@@ -189,12 +189,18 @@ fn record(args: RecordArgs, lang: Lang) -> Result<(), String> {
 /// Says plainly what cannot be measured this time.
 fn limits(caps: Capabilities, lang: Lang) -> String {
     let mut s = String::new();
-    if !caps.app_network || caps.disk != DiskSource::Physical {
+    if !caps.app_network {
         s += lang.pick(
-            "Note: without administrator rights there is no network per program, and the\n\
-             disk numbers include cached files and pipes. Run as administrator to get both.\n",
-            "Увага: без прав адміністратора немає мережі по програмах, а цифри диска\n\
-             містять кеш і обмін між процесами. Запусти від імені адміністратора.\n",
+            "Note: network per program needs administrator rights.\n",
+            "Увага: для мережі по програмах потрібні права адміністратора.\n",
+        );
+    }
+    if caps.disk != DiskSource::Physical {
+        s += lang.pick(
+            "Note: this Windows does not count disk bytes per program; the disk numbers\n\
+             will include cached files and pipes.\n",
+            "Увага: ця Windows не рахує диск по програмах; у цифрах диска будуть також\n\
+             кеш і обмін між процесами.\n",
         );
     }
     if !caps.gpu {

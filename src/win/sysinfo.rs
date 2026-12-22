@@ -182,6 +182,9 @@ extern "system" {
 const IID_FACTORY1: GUID = GUID::from_u128(0x770aae78_f26f_4dba_a829_253c83d1b387);
 const IID_DEVICE: GUID = GUID::from_u128(0x54ec77fa_1377_44e6_8c32_88fd5f44c84c);
 const FLAG_SOFTWARE: u32 = 2;
+/// "Microsoft Basic Render Driver". Without a video driver it is also listed
+/// as the display adapter, and then without the software flag.
+const BASIC_RENDER_DRIVER: (u32, u32) = (0x1414, 0x8C);
 
 /// Calls the method with the given index of a COM object. `windows-sys` has
 /// no COM interfaces, and three calls are not worth a bigger dependency.
@@ -253,7 +256,8 @@ pub fn adapters() -> Vec<Adapter> {
                     String::new()
                 },
                 luid: desc.luid_low,
-                software: desc.flags & FLAG_SOFTWARE != 0,
+                software: desc.flags & FLAG_SOFTWARE != 0
+                    || (desc.vendor_id, desc.device_id) == BASIC_RENDER_DRIVER,
             });
         }
         com_call!(factory, RELEASE, fn() -> u32,);

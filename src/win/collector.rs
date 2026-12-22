@@ -6,9 +6,9 @@ use super::processes::ProcessList;
 use super::sysinfo::{self, Adapter};
 use super::util::{filetime_u64, is_elevated};
 use crate::accounting::{RawSnapshot, RawSystem};
-use crate::model::{Capabilities, CpuSource, DiskSource, SystemInfo};
+use crate::model::{Capabilities, CpuSource, SystemInfo};
 use crate::recorder::Source;
-use crate::spi::{Layout, RawProc};
+use crate::spi::RawProc;
 use std::ptr::null_mut;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::FILETIME;
@@ -104,10 +104,7 @@ impl Source for WinSource {
             } else {
                 CpuSource::Time
             },
-            disk: match self.processes.layout {
-                Layout::Full => DiskSource::Physical,
-                Layout::Basic => DiskSource::AllIo,
-            },
+            disk: self.processes.disk_source(),
             app_network: self.net.is_some(),
             gpu: self.counters.as_ref().is_some_and(PerfCounters::has_gpu),
         }

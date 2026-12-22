@@ -60,7 +60,7 @@ While recording:
   Ctrl+Shift+F10                put a mark from any window
   Ctrl+C                        stop and write the report
 
-Run as administrator to also get network and exact disk numbers per program.
+Run as administrator to also get the network of every program.
 ",
         "plux-bench - записує те, що показує Диспетчер задач, і робить звіт.
 
@@ -87,8 +87,7 @@ Run as administrator to also get network and exact disk numbers per program.
   Ctrl+Shift+F10                поставити мітку з будь-якого вікна
   Ctrl+C                        зупинити й зробити звіт
 
-Запусти від імені адміністратора, щоб мати також мережу й точний диск
-для кожної програми.
+Запусти від імені адміністратора, щоб мати також мережу кожної програми.
 ",
     )
 }

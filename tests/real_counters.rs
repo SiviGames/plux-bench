@@ -178,18 +178,21 @@ fn known_loads_are_measured() {
     let commit = summary(rec, 1, Metric::Commit).avg / mb;
     between("commit, MB", commit, 199.0, 220.0);
 
+    // Exactly what was written: with cached and other I/O it would be more or
+    // less the same here, so the source is checked too. Windows Server does
+    // not count disk bytes per process.
     let written = total(rec, 2, Metric::DiskWrite) / mb;
-    between("written to disk, MB", written, 63.0, 80.0);
-    if rec.caps.elevated {
+    between("written to disk, MB", written, 64.0, 68.0);
+    if !rec.system.os.contains("Server") {
         assert_eq!(rec.caps.disk, DiskSource::Physical);
-        assert!(rec.caps.app_network);
+    }
+    if rec.caps.app_network {
         let sent = total(rec, 3, Metric::NetSend) / 1e6;
         between("sent, million bytes", sent, 1.98, 2.02);
         between("others sent", total(rec, 0, Metric::NetSend), 0.0, 0.0);
     } else {
-        println!("no administrator rights: network and physical disk not checked");
-        assert_eq!(rec.caps.disk, DiskSource::AllIo);
-        assert!(!rec.caps.app_network);
+        assert!(!rec.caps.elevated, "network is available to administrators");
+        println!("no administrator rights: network is not checked");
     }
 
     let tree = summary(rec, 4, Metric::Processes);

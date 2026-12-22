@@ -131,7 +131,8 @@ pub struct Mark {
 /// Where the per-program disk numbers come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiskSource {
-    /// Bytes that really went to or from a disk (needs administrator rights).
+    /// Bytes that really went to or came from a disk (Windows 10 1709 and later;
+    /// Windows Server does not count them).
     Physical,
     /// Every read/write call of the process: files, cache, pipes, devices.
     AllIo,
