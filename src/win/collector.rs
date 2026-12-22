@@ -1,0 +1,168 @@
+//! Takes the snapshots: one pass over all counter sources.
+
+use super::net_trace::NetTrace;
+use super::perf_counters::PerfCounters;
+use super::processes::ProcessList;
+use super::sysinfo::{self, Adapter};
+use super::util::{filetime_u64, is_elevated};
+use crate::accounting::{RawSnapshot, RawSystem};
+use crate::model::{Capabilities, CpuSource, DiskSource, SystemInfo};
+use crate::recorder::Source;
+use crate::spi::{Layout, RawProc};
+use std::ptr::null_mut;
+use std::time::Instant;
+use windows_sys::Win32::Foundation::FILETIME;
+use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
+use windows_sys::Win32::System::Threading::GetSystemTimes;
+
+pub struct WinSource {
+    start: Instant,
+    processors: u32,
+    use_cycles: bool,
+    processes: ProcessList,
+    counters: Option<PerfCounters>,
+    net: Option<NetTrace>,
+    adapters: Vec<Adapter>,
+}
+
+impl WinSource {
+    pub fn open() -> Result<Self, String> {
+        let adapters = sysinfo::adapters();
+        let (software, hardware): (Vec<_>, Vec<_>) = adapters.iter().partition(|a| a.software);
+        let software_ids = software.iter().map(|a| a.luid).collect();
+        Ok(WinSource {
+            start: Instant::now(),
+            processors: sysinfo::logical_processors(),
+            use_cycles: !sysinfo::is_arm(),
+            processes: ProcessList::open()?,
+            counters: PerfCounters::open(!hardware.is_empty(), software_ids),
+            net: NetTrace::open(),
+            adapters,
+        })
+    }
+}
+
+/// Names of the running programs, without recording anything.
+pub fn running() -> Result<Vec<RawProc>, String> {
+    ProcessList::open()?.read()
+}
+
+/// The clock in which the scheduler counts the cycles of a process.
+fn clock_cycles() -> Option<u64> {
+    #[cfg(target_arch = "x86_64")]
+    return Some(unsafe { core::arch::x86_64::_rdtsc() });
+    #[cfg(not(target_arch = "x86_64"))]
+    None
+}
+
+impl Source for WinSource {
+    fn snapshot(&mut self) -> Result<RawSnapshot, String> {
+        if let Some(n) = &self.net {
+            n.flush();
+        }
+        // The process list and both clocks are read next to each other,
+        // because everything per second is computed from them.
+        let time = self.start.elapsed().as_secs_f64();
+        let clock = self.use_cycles.then(clock_cycles).flatten();
+        let procs = self.processes.read()?;
+        let mut system = RawSystem {
+            cpu: system_times(),
+            net: interface_bytes(),
+            ..Default::default()
+        };
+        if let Some((used, commit)) = memory() {
+            system.mem_used = Some(used);
+            system.commit = Some(commit);
+        }
+        let (mut gpu_load, mut gpu_memory) = (None, None);
+        if let Some(c) = self.counters.as_mut() {
+            if c.collect() {
+                gpu_load = c.gpu_load();
+                gpu_memory = c.gpu_memory();
+                (system.vram, system.vram_shared) = c.adapter_memory();
+                system.disk = c.disk();
+            }
+        }
+        Ok(RawSnapshot {
+            time,
+            clock_cycles: clock,
+            processors: self.processors,
+            procs,
+            gpu_load,
+            gpu_memory,
+            net: self.net.as_ref().and_then(NetTrace::take),
+            system,
+        })
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            elevated: is_elevated(),
+            cpu: if self.use_cycles {
+                CpuSource::Cycles
+            } else {
+                CpuSource::Time
+            },
+            disk: match self.processes.layout {
+                Layout::Full => DiskSource::Physical,
+                Layout::Basic => DiskSource::AllIo,
+            },
+            app_network: self.net.is_some(),
+            gpu: self.counters.as_ref().is_some_and(PerfCounters::has_gpu),
+        }
+    }
+
+    fn system_info(&self) -> SystemInfo {
+        sysinfo::system_info(&self.adapters)
+    }
+}
+
+/// (idle, total) processor time.
+fn system_times() -> Option<(u64, u64)> {
+    let (mut idle, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    // Kernel time includes the idle time.
+    (ok != 0).then(|| {
+        (
+            filetime_u64(idle),
+            filetime_u64(kernel) + filetime_u64(user),
+        )
+    })
+}
+
+/// (RAM in use, commit charge) in bytes.
+fn memory() -> Option<(f64, f64)> {
+    let mut p = PERFORMANCE_INFORMATION::default();
+    let size = size_of::<PERFORMANCE_INFORMATION>() as u32;
+    if unsafe { K32GetPerformanceInfo(&mut p, size) } == 0 {
+        return None;
+    }
+    let used = p.PhysicalTotal.saturating_sub(p.PhysicalAvailable) * p.PageSize;
+    Some((used as f64, (p.CommitTotal * p.PageSize) as f64))
+}
+
+/// (received, sent) bytes of the real network cards. Virtual adapters (VPN,
+/// Hyper-V) pass their traffic through a real one and would count it twice.
+fn interface_bytes() -> Option<(u64, u64)> {
+    const HARDWARE: u8 = 1;
+    const FILTER: u8 = 2;
+    unsafe {
+        let mut table: *mut MIB_IF_TABLE2 = null_mut();
+        if GetIfTable2(&mut table) != 0 || table.is_null() {
+            return None;
+        }
+        let rows =
+            std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+        let total = rows
+            .iter()
+            .filter(|r| r.InterfaceAndOperStatusFlags._bitfield & (HARDWARE | FILTER) == HARDWARE)
+            .fold((0u64, 0u64), |a, r| (a.0 + r.InOctets, a.1 + r.OutOctets));
+        FreeMibTable(table.cast());
+        Some(total)
+    }
+}

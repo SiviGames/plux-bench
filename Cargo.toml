@@ -1,0 +1,51 @@
+[package]
+name = "plux-bench"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Records what Task Manager shows for the programs you pick and turns it into a one-file HTML report."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/SiviGames/plux-bench"
+readme = "README.md"
+keywords = ["benchmark", "windows", "performance", "monitoring", "report"]
+categories = ["command-line-utilities"]
+publish = false
+
+[lib]
+name = "plux_bench"
+
+[[bin]]
+name = "plux-bench"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Wdk_System_SystemInformation",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Etw",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+strip = true

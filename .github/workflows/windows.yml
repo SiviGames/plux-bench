@@ -1,0 +1,61 @@
+# Builds, tests and tries out the .exe on a real Windows.
+# Used by both CI and Release, so a release is built exactly like every push.
+name: Windows build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal -c clippy; rustup default stable
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked -- --nocapture
+      # Depends on an outside server, so it informs and does not block.
+      - run: cargo test --locked --test real_counters -- --ignored --exact received_bytes_are_measured --nocapture
+        continue-on-error: true
+      - run: cargo build --locked --release
+      - name: Try the .exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'target/release/plux-bench.exe'
+          & $exe --version
+          & $exe list
+          if ($LASTEXITCODE) { throw 'list failed' }
+          & $exe record explorer svchost --duration 20 --no-open --out sample
+          if ($LASTEXITCODE) { throw 'record failed' }
+          $rows = Get-ChildItem sample/*.csv | Get-Content -Encoding utf8 | ConvertFrom-Csv
+          $own = $rows | Where-Object kind -eq 'self'
+          $cpu = ($own | Measure-Object cpu_pct -Average).Average
+          $mem = ($own | Measure-Object memory_bytes -Average).Average / 1MB
+          'plux-bench itself: {0:N3} % CPU, {1:N1} MB, {2} samples' -f $cpu, $mem, $own.Count
+          if ($own.Count -lt 19) { throw 'samples are missing' }
+          if ($cpu -gt 1) { throw 'uses more than 1 % CPU' }
+      - name: Checksum
+        shell: pwsh
+        run: |
+          New-Item dist -ItemType Directory | Out-Null
+          Copy-Item target/release/plux-bench.exe dist/
+          $hash = (Get-FileHash dist/plux-bench.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  plux-bench.exe`n" | Set-Content dist/plux-bench.exe.sha256 -NoNewline -Encoding ascii
+          Get-Content dist/plux-bench.exe.sha256
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: plux-bench
+          path: dist
+          if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sample-report
+          path: sample
