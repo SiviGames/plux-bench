@@ -15,7 +15,7 @@ the internet, plus a CSV with the raw numbers.
 - Put a mark at any moment ("joined voice", "screen sharing on"). It appears on the graphs, and the tables are split at the marks.
 - Average, maximum and 95th percentile, programs side by side.
 - Only reads system counters. Nothing is injected into other programs, and they are not even opened.
-- Every program is measured in the same way; there are no special cases.
+- Every program is measured in the same way; there are no special modes for any product.
 - One `.exe`, no installation. The report also shows what plux-bench itself has used.
 
 ## Download
@@ -63,9 +63,10 @@ While recording, type a text and press Enter to put a mark. The files appear in
 the current folder, or where `--out` says. A console opened as administrator
 starts in the Windows folder; from there they go to `Documents\plux-bench`.
 
-To open the CSV in Excel use *Data → From Text/CSV* with a comma as the delimiter
-and *English* as the locale: with many regional settings a double click puts
-everything into one column.
+The CSV has a comma between the columns and a point in the numbers. If Excel puts
+everything into one column, use *Data → From Text/CSV* with a comma as the
+delimiter, then *Transform Data* and, for the columns with numbers, *Change Type →
+Using Locale → English*.
 
 **Administrator rights** are optional. Only the network per program needs them.
 Without the rights the report says so instead of guessing.
@@ -129,7 +130,7 @@ executables that were counted. Worth knowing:
   programs is less than the memory in use.
 - Video memory per program is the weakest number here, and Task Manager's
   *Details* have it from the same counter. Memory shared by several processes of a
-  program is counted more than once, and the counter
+  program is counted more than once, and on Windows 10 the counter
   [may grow without a real leak](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/gpu-process-memory-counters-report-wrong-value)
   each time a program releases its video memory and takes it again. Compare with the
   line of the whole system, which does not have this problem.
