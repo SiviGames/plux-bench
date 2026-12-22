@@ -34,12 +34,16 @@ with `plux-bench.exe.sha256` from the same release.
 
 ## Use
 
-**Window:** start `plux-bench.exe`, tick the programs, press *Start*.
+**Window:** start `plux-bench.exe`, tick the programs, press *Start recording*.
 
 | Keys | |
 |---|---|
 | Ctrl+Shift+F9 | start / stop |
 | Ctrl+Shift+F10 | put a mark (works from any window) |
+
+The time of a mark is the moment of the key press, not the end of typing. An
+exclusive full-screen game may minimize when the question for the label appears;
+a borderless one does not.
 
 After *Stop* the report opens in the browser. The files are in `Documents\plux-bench`.
 
@@ -51,15 +55,15 @@ plux-bench record discord -d 10m           ten minutes
 plux-bench record "Chat=discord,slack"     several names counted as one program
 plux-bench record "disc*"                  names that start with "disc"
 plux-bench list                            names of the running programs
+plux-bench window discord                  the window with a program selected
 plux-bench --help
 ```
 
 While recording, type a text and press Enter to put a mark. The files appear in
 the current folder, or where `--out` says.
 
-**Administrator rights** are optional. Windows gives two things to administrators
-only: network per program, and how much of a program's reading and writing really
-reached the disk. Without the rights the report says so instead of guessing.
+**Administrator rights** are optional. Only the network per program needs them.
+Without the rights the report says so instead of guessing.
 
 ## Where the numbers come from
 
@@ -72,10 +76,10 @@ reached the disk. Without the rights the report says so instead of guessing.
 | Commit | the same call, private commit | "Commit size" in Task Manager's *Details* |
 | GPU | performance counter `GPU Engine\Utilization Percentage` | The busiest engine (3D, video encode, ...), like Task Manager, not the sum of engines |
 | Video memory | `GPU Process Memory\Dedicated Usage` (and `Shared Usage` in the CSV) | |
-| Disk, administrator | process disk counters of the kernel | Bytes that really went to or came from a disk |
-| Disk, no administrator | process I/O counters | Every read and write: cached files, pipes and devices too. **Much larger** for browser-based programs; not comparable with Task Manager |
+| Disk | the same call, disk counters of the process | Bytes that really went to or came from a disk |
+| Disk, on Windows Server and before Windows 10 1709 | the same call, I/O counters | Windows does not count disk bytes per program there, so this is every read and write: cached files, pipes and devices too. The report says which of the two it is |
 | Disk of the system | `PhysicalDisk(_Total)` | |
-| Network, administrator | kernel events `Microsoft-Windows-Kernel-Network` (TCP and UDP) | Useful data without packet headers. Traffic within the computer is left out. Only sizes are read, never content or addresses |
+| Network (administrator only) | kernel events `Microsoft-Windows-Kernel-Network` (TCP and UDP) | Useful data without packet headers. Traffic within the computer is left out. Only sizes are read, never content or addresses |
 | Network of the system | `GetIfTable2`, physical network cards | With packet headers |
 
 **Which processes belong to a program.** A process whose name matches; and any
@@ -86,9 +90,18 @@ executables that were counted.
 
 ## Accuracy
 
-- CI starts programs with a known load on a real Windows and compares: one busy
-  thread, 200 MB of memory, 64 MB written, 2 MB sent. See [tests/real_counters.rs](tests/real_counters.rs).
-  There is no GPU in CI, so the GPU numbers are as good as the Windows counters.
+- Every change is checked by CI on Windows 11 and Windows Server: it starts programs
+  with a known load and compares. The table shows a run on Windows 11.
+
+  | Load | Expected | Measured |
+  |---|---|---|
+  | One busy thread of four | 25 % | 24.8 % |
+  | 200 MB of memory | 200 MB | 201 MB |
+  | 64 MB written to disk | 64 MB | 64.01 MB |
+  | 2 000 000 bytes sent | 2.00 MB | 2.00 MB |
+
+  See [tests/real_counters.rs](tests/real_counters.rs). There is no video card in
+  CI, so the GPU numbers are only as good as the counters of Windows.
 - Sampling is once per second. A process that starts and ends between two samples
   is not seen, and the last fraction of a second of every process is lost.
   Peaks shorter than a second are averaged over that second.
@@ -107,7 +120,7 @@ executables that were counted.
 
 1. Restart the computer, wait a few minutes, close everything not needed.
 2. Laptop: plugged in, the same power mode every time.
-3. Run plux-bench as administrator.
+3. Run plux-bench as administrator if you need the network.
 4. Start the programs, give them a minute to settle.
 5. Do the same steps with the same timing in every run and put a mark at every step.
 6. Record at least five minutes per step, at least three runs. Compare the runs

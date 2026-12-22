@@ -8,8 +8,11 @@ compile_error!("plux-bench supports 64-bit Windows only");
 
 pub mod collector;
 pub mod console;
+mod gui;
+mod hotkeys;
 mod net_trace;
 mod perf_counters;
 mod processes;
+mod prompt;
 pub mod sysinfo;
 pub mod util;

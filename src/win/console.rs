@@ -1,7 +1,8 @@
 //! The command line interface.
 
 use super::collector::{running, WinSource};
-use super::util;
+use super::hotkeys::MarkKey;
+use super::{gui, hotkeys, util};
 use crate::cli::{self, Command, RecordArgs};
 use crate::lang::Lang;
 use crate::matcher::normalize;
@@ -9,14 +10,18 @@ use crate::model::{Capabilities, DiskSource, Metric, Recording};
 use crate::recorder::{Config, Live, Output, Recorder};
 use crate::stats::{summarize_all, SummarySet};
 use std::collections::BTreeMap;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows_sys::core::BOOL;
-use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, SetConsoleTitleW, CTRL_C_EVENT};
+use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::System::Console::{
+    FreeConsole, GetConsoleProcessList, GetStdHandle, SetConsoleCtrlHandler, SetConsoleTitleW,
+    CTRL_C_EVENT, STD_ERROR_HANDLE,
+};
 
 pub fn main() -> ExitCode {
     let args: Vec<String> = std::env::args_os()
@@ -24,10 +29,14 @@ pub fn main() -> ExitCode {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let system_lang = util::system_language();
+    // A failed command must not wait for a click: it may run unattended.
+    let wants_window = args.is_empty() || args.iter().any(|a| a == "window");
+    let show_errors = wants_window && !errors_are_seen();
     let result = cli::parse(&args, system_lang).and_then(|a| {
         let lang = a.lang.unwrap_or(system_lang);
         match a.command {
-            Command::Window | Command::Help => say(cli::help(lang)),
+            Command::Window(programs) => window(programs, lang)?,
+            Command::Help => say(cli::help(lang)),
             Command::Version => say(concat!("plux-bench ", env!("CARGO_PKG_VERSION"), "\n")),
             Command::List => list(lang)?,
             Command::Record(r) => record(r, lang)?,
@@ -38,6 +47,9 @@ pub fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             let _ = writeln!(std::io::stderr(), "plux-bench: {e}");
+            if show_errors {
+                gui::show_error(&e);
+            }
             ExitCode::FAILURE
         }
     }
@@ -79,36 +91,89 @@ fn megabytes(bytes: f64) -> String {
     format!("{:.0} MB", bytes / 1024.0 / 1024.0)
 }
 
+fn window(programs: Vec<String>, lang: Lang) -> Result<(), String> {
+    leave_own_console();
+    let result = gui::run(lang, programs);
+    DONE.store(true, Ordering::Relaxed);
+    result
+}
+
+/// After a double click older versions of Windows open a console just for
+/// this process; the window does not need it. A terminal the program was
+/// started from has other processes too and is left alone.
+fn leave_own_console() {
+    if has_own_console() {
+        unsafe { FreeConsole() };
+    }
+}
+
+fn has_own_console() -> bool {
+    let mut pids = [0u32; 2];
+    unsafe { GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) == 1 }
+}
+
+/// `false` without a console (a shortcut, a restart as administrator) and
+/// with one that disappears together with this process.
+fn errors_are_seen() -> bool {
+    let errors = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    let missing = errors.is_null() || errors == INVALID_HANDLE_VALUE;
+    !missing && !(std::io::stderr().is_terminal() && has_own_console())
+}
+
 enum Event {
     /// A line typed in the console.
     Line(String),
+    /// The mark hotkey: the moment it was pressed and the label.
+    Mark(f64, String),
     Stop,
 }
 
-static EVENTS: OnceLock<Sender<Event>> = OnceLock::new();
+type StopAction = Box<dyn Fn() + Send + Sync>;
+static STOP: OnceLock<StopAction> = OnceLock::new();
 static DONE: AtomicBool = AtomicBool::new(false);
 
+/// `action` runs on Ctrl+C and when the console is being closed. It has to
+/// lead to the end of `main` or at least to `DONE`.
+pub fn on_console_stop(action: impl Fn() + Send + Sync + 'static) {
+    let _ = STOP.set(Box::new(action));
+    unsafe { SetConsoleCtrlHandler(Some(on_console_event), 1) };
+}
+
 unsafe extern "system" fn on_console_event(kind: u32) -> BOOL {
-    if let Some(tx) = EVENTS.get() {
-        let _ = tx.send(Event::Stop);
-    }
-    // When the console is being closed, Windows ends the process as soon as
-    // this returns, so the report has to be written first.
-    if kind != CTRL_C_EVENT {
-        for _ in 0..100 {
-            if DONE.load(Ordering::Relaxed) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(45));
-        }
+    if kind == CTRL_C_EVENT {
+        request_stop();
+    } else {
+        // The console is being closed, and Windows ends the process as soon
+        // as this returns.
+        stop_and_wait();
     }
     1
 }
 
+fn request_stop() {
+    if let Some(stop) = STOP.get() {
+        stop();
+    }
+}
+
+/// Stops the recording and waits for the report, but not longer than Windows
+/// lets a program take.
+pub fn stop_and_wait() {
+    request_stop();
+    for _ in 0..100 {
+        if DONE.load(Ordering::Relaxed) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(45));
+    }
+}
+
 fn record(args: RecordArgs, lang: Lang) -> Result<(), String> {
     let (tx, events) = mpsc::channel();
-    let _ = EVENTS.set(tx.clone());
-    unsafe { SetConsoleCtrlHandler(Some(on_console_event), 1) };
+    let stop: Sender<Event> = tx.clone();
+    on_console_stop(move || {
+        let _ = stop.send(Event::Stop);
+    });
 
     let specs = args.apps.clone();
     let config = Config {
@@ -140,6 +205,22 @@ fn record(args: RecordArgs, lang: Lang) -> Result<(), String> {
         "Напиши текст і натисни Enter, щоб поставити мітку. Ctrl+C - зупинити.\n",
     ));
 
+    let origin = Instant::now() - Duration::from_secs_f64(recorder.elapsed());
+    let key_events = tx.clone();
+    let marks = Arc::new(AtomicUsize::new(0));
+    let mark_key = MarkKey::listen(lang, origin, marks.clone(), move |t, label| {
+        let _ = key_events.send(Event::Mark(t, label));
+    });
+    say(&if mark_key.as_ref().is_some_and(|key| key.works) {
+        let what = lang.pick(
+            "puts a mark from any window",
+            "ставить мітку з будь-якого вікна",
+        );
+        format!("{} {what}.\n", hotkeys::MARK.name)
+    } else {
+        format!("{}\n", hotkeys::MARK.unavailable(lang))
+    });
+
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
@@ -150,25 +231,37 @@ fn record(args: RecordArgs, lang: Lang) -> Result<(), String> {
     });
 
     let deadline = args.duration.map(|d| Instant::now() + d);
-    let mut marks = 0;
+    let put_mark = |t: f64, label: &str| {
+        marks.fetch_add(1, Ordering::Relaxed);
+        recorder.mark(t, label);
+        say(&format!("  [{}] {label}\n", clock(t)));
+    };
     loop {
         let wait = deadline.map_or(Duration::from_secs(3600), |d| {
             d.saturating_duration_since(Instant::now())
         });
         match events.recv_timeout(wait) {
             Ok(Event::Line(text)) => {
-                marks += 1;
                 let label = match text.trim() {
-                    "" => format!("{} {marks}", lang.pick("Mark", "Мітка")),
+                    "" => default_label(marks.load(Ordering::Relaxed) + 1, lang),
                     t => t.to_string(),
                 };
-                let t = recorder.elapsed();
-                recorder.mark(t, &label);
-                say(&format!("  [{}] {label}\n", clock(t)));
+                put_mark(recorder.elapsed(), &label);
             }
+            Ok(Event::Mark(t, label)) => put_mark(t, &label),
             Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) if deadline.is_some() => break,
             Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+
+    // A label that is being typed right now still belongs to the recording.
+    if let Some(key) = mark_key {
+        key.finish();
+    }
+    for event in events.try_iter() {
+        if let Event::Mark(t, label) = event {
+            put_mark(t, &label);
         }
     }
 
@@ -233,6 +326,10 @@ fn found(live: &Live, lang: Lang) -> String {
         s += &format!("  {}: {text}\n", app.label);
     }
     s
+}
+
+pub fn default_label(number: usize, lang: Lang) -> String {
+    format!("{} {number}", lang.pick("Mark", "Мітка"))
 }
 
 pub fn clock(t: f64) -> String {

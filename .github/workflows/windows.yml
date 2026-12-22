@@ -42,6 +42,14 @@ jobs:
           'plux-bench itself: {0:N3} % CPU, {1:N1} MB, {2} samples' -f $cpu, $mem, $own.Count
           if ($own.Count -lt 19) { throw 'samples are missing' }
           if ($cpu -gt 1) { throw 'uses more than 1 % CPU' }
+      - name: Use the window
+        shell: pwsh
+        run: tests/window.ps1 -Exe target/release/plux-bench.exe
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: screenshots-server
+          path: screenshots
       - name: Checksum
         shell: pwsh
         run: |
@@ -72,6 +80,15 @@ jobs:
           persist-credentials: false
       - run: rustup target add x86_64-pc-windows-msvc
       - run: cargo test --locked --test real_counters -- --nocapture
+      - run: cargo build --locked
+      - name: Use the window
+        shell: pwsh
+        run: tests/window.ps1 -Exe target/x86_64-pc-windows-msvc/debug/plux-bench.exe
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: screenshots-windows11
+          path: screenshots
       - name: The same without administrator rights
         shell: pwsh
         run: |

@@ -8,8 +8,9 @@ use std::time::Duration;
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
-    /// No arguments: open the window.
-    Window,
+    /// Open the window (also without any arguments) with these programs
+    /// already selected.
+    Window(Vec<String>),
     Record(RecordArgs),
     List,
     Help,
@@ -39,6 +40,7 @@ pub fn help(lang: Lang) -> &'static str {
 
 Usage:
   plux-bench                              open the window
+  plux-bench window <program>...          open it with these programs selected
   plux-bench record <program>... [options]
                                           record until Ctrl+C, then write the report
   plux-bench list                         show the names of running programs
@@ -62,10 +64,11 @@ While recording:
 
 Run as administrator to also get the network of every program.
 ",
-        "plux-bench - записує те, що показує Диспетчер задач, і робить звіт.
+        "plux-bench - записує те, що показує Диспетчер завдань, і робить звіт.
 
 Використання:
   plux-bench                              відкрити вікно
+  plux-bench window <програма>...         відкрити з уже вибраними програмами
   plux-bench record <програма>... [параметри]
                                           записувати до Ctrl+C, потім зробити звіт
   plux-bench list                         показати назви запущених програм
@@ -100,6 +103,10 @@ pub fn parse(args: &[String], system_lang: Lang) -> Result<Args, String> {
     let mut rest = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
+        if a == "--" {
+            // No options from here on, only names.
+            break;
+        }
         let value = if a == "--lang" {
             it.next().map(String::as_str)
         } else if let Some(v) = a.strip_prefix("--lang=") {
@@ -111,20 +118,23 @@ pub fn parse(args: &[String], system_lang: Lang) -> Result<Args, String> {
         lang = Some(value.and_then(Lang::parse).ok_or("--lang: en | uk")?);
     }
     let l = lang.unwrap_or(system_lang);
-    let command = parse_command(&rest, l)?;
+    let names: Vec<&str> = it.map(String::as_str).collect();
+    let command = parse_command(&rest, &names, l)?;
     Ok(Args { command, lang })
 }
 
-fn parse_command(args: &[&str], l: Lang) -> Result<Command, String> {
+/// `names` are the arguments after `--`.
+fn parse_command(args: &[&str], names: &[&str], l: Lang) -> Result<Command, String> {
     if args.iter().any(|a| matches!(*a, "-h" | "--help" | "/?")) {
         return Ok(Command::Help);
     }
     match args {
-        [] => Ok(Command::Window),
+        [] => Ok(Command::Window(Vec::new())),
         ["help"] => Ok(Command::Help),
         ["-V" | "--version" | "version"] => Ok(Command::Version),
         ["list"] => Ok(Command::List),
-        ["record", rest @ ..] => parse_record(rest, l).map(Command::Record),
+        ["window", rest @ ..] => parse_window(rest, names, l).map(Command::Window),
+        ["record", rest @ ..] => parse_record(rest, names, l).map(Command::Record),
         [other, ..] => Err(format!(
             "{}: {other}\n{}",
             l.pick("Unknown command", "Невідома команда"),
@@ -136,7 +146,50 @@ fn parse_command(args: &[&str], l: Lang) -> Result<Command, String> {
     }
 }
 
-fn parse_record(args: &[&str], l: Lang) -> Result<RecordArgs, String> {
+/// The window separates programs with commas, so it takes one name for each.
+fn parse_window(args: &[&str], more: &[&str], l: Lang) -> Result<Vec<String>, String> {
+    if let Some(option) = args.iter().find(|a| a.starts_with('-')) {
+        return Err(unknown_option(option, l));
+    }
+    let mut names: Vec<String> = Vec::new();
+    for &arg in args.iter().chain(more) {
+        let spec = AppSpec::parse(arg).ok_or_else(|| bad_name(arg, l))?;
+        if arg.contains(',') {
+            return Err(format!(
+                "\"{arg}\": {} plux-bench record \"{arg}\"",
+                l.pick(
+                    "the window takes one name per program; to count several names together use",
+                    "у вікні одна програма - одна назва; щоб рахувати кілька назв разом:"
+                )
+            ));
+        }
+        let same = |n: &String| AppSpec::parse(n).is_some_and(|s| s.patterns == spec.patterns);
+        if !names.iter().any(same) {
+            names.push(arg.to_string());
+        }
+    }
+    if names.len() > MAX_APPS {
+        return Err(too_many(l));
+    }
+    Ok(names)
+}
+
+fn unknown_option(name: &str, l: Lang) -> String {
+    format!("{}: {name}", l.pick("Unknown option", "Невідомий параметр"))
+}
+
+fn bad_name(name: &str, l: Lang) -> String {
+    format!("{}: \"{name}\"", l.pick("Bad name", "Хибна назва"))
+}
+
+fn too_many(l: Lang) -> String {
+    format!(
+        "{} {MAX_APPS}",
+        l.pick("Too many programs, at most", "Забагато програм, найбільше")
+    )
+}
+
+fn parse_record(args: &[&str], names: &[&str], l: Lang) -> Result<RecordArgs, String> {
     let mut out = RecordArgs {
         apps: Vec::new(),
         interval: Duration::from_secs(1),
@@ -144,6 +197,7 @@ fn parse_record(args: &[&str], l: Lang) -> Result<RecordArgs, String> {
         out_dir: None,
         open: true,
     };
+    let mut programs = Vec::new();
     let mut it = args.iter();
     while let Some(&arg) = it.next() {
         let (name, inline) = match arg.split_once('=') {
@@ -173,18 +227,15 @@ fn parse_record(args: &[&str], l: Lang) -> Result<RecordArgs, String> {
             "-o" | "--out" => out.out_dir = Some(PathBuf::from(value()?)),
             "--no-open" => out.open = false,
             _ if name.starts_with('-') => {
-                return Err(format!(
-                    "{}: {name}",
-                    l.pick("Unknown option", "Невідомий параметр")
-                ))
+                return Err(unknown_option(name, l));
             }
-            _ => {
-                let spec = AppSpec::parse(arg)
-                    .ok_or_else(|| format!("{}: \"{arg}\"", l.pick("Bad name", "Хибна назва")))?;
-                if !out.apps.contains(&spec) {
-                    out.apps.push(spec);
-                }
-            }
+            _ => programs.push(arg),
+        }
+    }
+    for arg in programs.into_iter().chain(names.iter().copied()) {
+        let spec = AppSpec::parse(arg).ok_or_else(|| bad_name(arg, l))?;
+        if !out.apps.contains(&spec) {
+            out.apps.push(spec);
         }
     }
     if out.apps.is_empty() {
@@ -196,10 +247,7 @@ fn parse_record(args: &[&str], l: Lang) -> Result<RecordArgs, String> {
             .into());
     }
     if out.apps.len() > MAX_APPS {
-        return Err(format!(
-            "{} {MAX_APPS}",
-            l.pick("Too many programs, at most", "Забагато програм, найбільше")
-        ));
+        return Err(too_many(l));
     }
     Ok(out)
 }
@@ -237,7 +285,7 @@ mod tests {
 
     #[test]
     fn plain_commands() {
-        assert_eq!(run("").unwrap().command, Command::Window);
+        assert_eq!(run("").unwrap().command, Command::Window(vec![]));
         assert_eq!(run("list").unwrap().command, Command::List);
         assert_eq!(run("--version").unwrap().command, Command::Version);
         assert_eq!(run("record --help").unwrap().command, Command::Help);
@@ -245,6 +293,35 @@ mod tests {
         assert!(run("recrod x").is_err());
         assert!(run("--lang fr").is_err());
         assert!(run("--lang").is_err());
+    }
+
+    #[test]
+    fn window_with_selected_programs() {
+        let window = |line: &str| match run(line).unwrap().command {
+            Command::Window(names) => names,
+            other => panic!("{other:?}"),
+        };
+        assert!(window("window").is_empty());
+        assert_eq!(
+            window("--lang uk window discord disc*"),
+            ["discord", "disc*"]
+        );
+        // The label makes no second program out of the same name.
+        assert_eq!(window("window a a Chat=a A.exe b"), ["a", "b"]);
+        assert_eq!(
+            window("window a -- -x --lang --help /?"),
+            ["a", "-x", "--lang", "--help", "/?"]
+        );
+        for bad in [
+            "window --no-open",
+            "window -- *",
+            "window *",
+            "window Chat=a,b",
+            "window 1 2 3 4 5 6 7 8 9",
+        ] {
+            assert!(run(bad).is_err(), "{bad}");
+        }
+        assert_eq!(run("window --help").unwrap().command, Command::Help);
     }
 
     #[test]
@@ -261,6 +338,8 @@ mod tests {
         assert!(!r.open);
         assert_eq!(r.apps.len(), 2);
         assert_eq!(r.apps[0].label, "Chat");
+
+        assert_eq!(record("record a -- -d").apps[1].label, "-d");
     }
 
     #[test]
