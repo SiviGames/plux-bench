@@ -1,4 +1,5 @@
-# Pushing a tag like v0.1.0 builds, tests and publishes the release.
+# A tag like v0.1.0 builds, tests and publishes the release. The tag may come from
+# `git push` or from "Draft a new release" on GitHub; the files are added here.
 name: Release
 
 on:
@@ -34,6 +35,7 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           {
             echo 'Download `plux-bench.exe` and run it: there is nothing to install. Windows 10/11, 64-bit.'
@@ -41,5 +43,11 @@ jobs:
             echo
             echo "SHA-256: \`$(cut -d' ' -f1 dist/plux-bench.exe.sha256)\`"
           } > notes.md
-          gh release create "$GITHUB_REF_NAME" dist/plux-bench.exe dist/plux-bench.exe.sha256 \
-            --repo "$GITHUB_REPOSITORY" --title "plux-bench $GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+          # It exists already if the tag was made on the Releases page.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/plux-bench.exe dist/plux-bench.exe.sha256
+            gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" dist/plux-bench.exe dist/plux-bench.exe.sha256 \
+              --title "plux-bench $GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+          fi
